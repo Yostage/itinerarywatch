@@ -187,6 +187,55 @@ api.get('/itineraries/:code', (req, res) => {
   });
 });
 
+api.get('/sailings/:id', (req, res) => {
+  const s = db.prepare(`SELECT * FROM sailings WHERE sailing_id = ?`).get(req.params.id);
+  if (!s) return res.status(404).json({ error: 'Sailing not found' });
+  const it = db.prepare(`SELECT * FROM itineraries WHERE code = ?`).get(s.itinerary_code);
+  const stripHtml = (str) => String(str || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const events = parseJson(s.events_json, []);
+  const days = events.map((d) => {
+    const ev = (d.events || [])[0] || {};
+    return {
+      day: d.day,
+      date: ev.date ?? null,
+      type: ev.eventType ?? null,
+      title: ev.title ?? null,
+      schedule: ev.portInfo?.dailySchedule ?? null,
+      tender: ev.portInfo?.isTender ?? false,
+      overnight: ev.portInfo?.isOverNight ?? false,
+      embark: ev.portInfo?.isEmbarkation ?? false,
+      disembark: ev.portInfo?.isDisembarkation ?? false,
+      description: stripHtml(ev.description),
+      image: ncl.imageUrl(ev.images?.[0]?.path),
+    };
+  });
+  const changes = db.prepare(
+    `SELECT * FROM changes WHERE sailing_id = ? ORDER BY detected_at DESC, id DESC LIMIT 200`
+  ).all(s.sailing_id);
+  res.json({
+    sailingId: s.sailing_id,
+    itineraryCode: s.itinerary_code,
+    itineraryTitle: it?.title ?? s.itinerary_code,
+    ship: it?.ship_title ?? null,
+    nclUrl: ncl.itineraryUrl(s.itinerary_code),
+    sailStart: s.sail_start,
+    sailEnd: s.sail_end,
+    firstSeen: s.first_seen,
+    removedAt: s.removed_at,
+    pricing: parseJson(s.pricing_json, {}),
+    daysFetchedAt: s.events_fetched_at,
+    days,
+    changes: changes.map((c) => ({
+      id: c.id,
+      type: c.change_type,
+      old: parseJson(c.old_json),
+      new: parseJson(c.new_json),
+      detectedAt: c.detected_at,
+      baseline: !!c.emailed_at,
+    })),
+  });
+});
+
 api.get('/changes', (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 100, 500);
   const rows = db.prepare(

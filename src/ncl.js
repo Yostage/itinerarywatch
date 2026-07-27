@@ -1,18 +1,36 @@
 // The only NCL-specific module. Unofficial JSON endpoints behind ncl.com's
-// search UI — they require nothing but a browser User-Agent, and are polled
-// slowly and sequentially so traffic looks like light browsing.
+// search UI — they require nothing but a browser User-Agent. Requests run
+// through a small concurrency pool so traffic resembles a browser session.
 const BASE = 'https://www.ncl.com';
 const UA = process.env.NCL_USER_AGENT
   || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-const PACE_MS = 700;
+// Bounded concurrency: bursts like a browser tab, never like a scraper.
+const MAX_IN_FLIGHT = 6;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let lastRequestAt = 0;
+let inFlight = 0;
+const queue = [];
+
+async function acquire() {
+  if (inFlight >= MAX_IN_FLIGHT) await new Promise((r) => queue.push(r));
+  inFlight++;
+}
+function release() {
+  inFlight--;
+  queue.shift()?.();
+}
 
 async function getJson(url, attempt = 0) {
-  const wait = lastRequestAt + PACE_MS + Math.random() * 400 - Date.now();
-  if (wait > 0) await sleep(wait);
-  lastRequestAt = Date.now();
+  await acquire();
+  try {
+    return await getJsonInner(url, attempt);
+  } finally {
+    release();
+  }
+}
+
+async function getJsonInner(url, attempt) {
+  await sleep(50 + Math.random() * 250);
   try {
     const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
     if (!res.ok) throw new Error(`NCL returned HTTP ${res.status} for ${url}`);
@@ -20,7 +38,7 @@ async function getJson(url, attempt = 0) {
   } catch (err) {
     if (attempt < 1) {
       await sleep(2500);
-      return getJson(url, attempt + 1);
+      return getJsonInner(url, attempt + 1); // retry keeps its slot — no re-acquire
     }
     throw err;
   }
@@ -71,6 +89,13 @@ export async function searchAll(params) {
 export async function sailings(itineraryCode, guests = 2) {
   return getJson(
     `${BASE}/api/vacation-builder/v2/itinerary/${encodeURIComponent(itineraryCode)}/sailings?numberOfGuests=${guests}`
+  );
+}
+
+// Day-by-day plan for one sailing (packageIds are per sailing date).
+export async function events(itineraryCode, packageId) {
+  return getJson(
+    `${BASE}/api/vacation-builder/itinerary/${encodeURIComponent(itineraryCode)}/package/${encodeURIComponent(packageId)}/events`
   );
 }
 

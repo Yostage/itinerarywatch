@@ -110,6 +110,28 @@ function describeChange(c) {
         html: `${esc(catName(c.new?.category))} ${c.sailStart ? esc(fmtDate(c.sailStart)) + ': ' : ''}` +
           `${esc(c.old?.statusText || c.old?.status)} <span class="arrow">→</span> ${esc(c.new?.statusText || c.new?.status)}`,
       };
+    case 'DAY_CHANGED': {
+      const when = c.sailStart ? ` · sailing ${fmtDate(c.sailStart)}` : '';
+      if (!c.old) {
+        return { cls: 'add', tag: 'Day added', html: `Day ${c.new?.day}: ${esc(c.new?.title ?? '?')}${esc(when)}` };
+      }
+      if (!c.new) {
+        return { cls: 'del', tag: 'Day removed', html: `Day ${c.old?.day} (was ${esc(c.old?.title ?? '?')})${esc(when)}` };
+      }
+      const bits = [];
+      if (c.old.title !== c.new.title || c.old.type !== c.new.type) {
+        bits.push(`${esc(c.old.title ?? c.old.type)} <span class="arrow">→</span> ${esc(c.new.title ?? c.new.type)}`);
+      }
+      if ((c.old.schedule ?? null) !== (c.new.schedule ?? null)) {
+        bits.push(`hours ${esc(c.old.schedule || '—')} <span class="arrow">→</span> ${esc(c.new.schedule || '—')}`);
+      }
+      if (c.old.tender !== c.new.tender) bits.push(c.new.tender ? 'now a tender port' : 'no longer a tender port');
+      if (c.old.overnight !== c.new.overnight) bits.push(c.new.overnight ? 'now an overnight stay' : 'no longer overnight');
+      return {
+        cls: 'mod', tag: 'Day changed',
+        html: `Day ${c.new.day}${c.old.title === c.new.title ? ` (${esc(c.new.title)})` : ''}: ${bits.join(' · ')}${esc(when)}`,
+      };
+    }
     case 'ITINERARY_CHANGED': {
       const bits = Object.keys(c.new || {}).map((f) => {
         const show = (v) => Array.isArray(v) ? v.join(', ') : String(v ?? '—');
@@ -186,7 +208,7 @@ function sailingsTable(it) {
       ${rows.map((s) => {
         const isNew = it.firstSeen && s.firstSeen > it.firstSeen;
         return `<tr>
-          <td>${esc(fmtDate(s.sailStart))}${isNew ? ' <span class="new-flag">NEW</span>' : ''}</td>
+          <td><a href="#/sailing/${esc(s.sailingId)}">${esc(fmtDate(s.sailStart))}</a>${isNew ? ' <span class="new-flag">NEW</span>' : ''}</td>
           ${CATS.map(([code]) => {
             const p = s.pricing?.[code];
             if (!p) return '<td>—</td>';
@@ -268,6 +290,59 @@ async function viewItinerary(code) {
     ${changes.length
       ? `<div class="changes timeline">${changes.map((c) => changeRow({ ...c, itineraryCode: null }, { showItinerary: false })).join('')}</div>`
       : `<p class="hint">No changes since we started watching (${esc(fmtDate(it.firstSeen))}). Changes to the route, sailing list, prices, and availability will appear here.</p>`}
+  `;
+}
+
+async function viewSailing(id) {
+  const s = await api(`/sailings/${encodeURIComponent(id)}`);
+  document.title = `${fmtDate(s.sailStart)} · ${s.itineraryTitle} — ItineraryWatch`;
+  const changes = s.changes.filter((c) => !c.baseline);
+  const priceChips = CATS.map(([code, name]) => {
+    const p = s.pricing?.[code];
+    if (!p) return '';
+    if (p.status === 'AVAILABLE') return `<span class="chip neutral">${esc(name)} ${fmtMoney(p.combinedPrice)}</span>`;
+    if (p.status === 'SOLD_OUT') return `<span class="chip neutral dim">${esc(name)} sold out</span>`;
+    return `<span class="chip neutral dim">${esc(name)} ${esc(p.statusText || '')}</span>`;
+  }).join('');
+  $app.innerHTML = `
+    <div class="page-head">
+      <h1>${esc(fmtDate(s.sailStart))} – ${esc(fmtDate(s.sailEnd))}</h1>
+      <div class="sub">
+        <a href="#/itinerary/${esc(s.itineraryCode)}">${esc(s.itineraryTitle)}</a> · ${esc(s.ship ?? '')}
+        ${s.removedAt ? ' · <strong>no longer listed</strong>' : ''}
+        · <a href="${esc(s.nclUrl)}" target="_blank" rel="noopener">book on ncl.com ↗</a>
+      </div>
+    </div>
+    <div class="chips" style="margin-bottom:1rem">${priceChips}</div>
+    ${s.days.length ? `
+      <div class="days">
+        ${s.days.map((d) => `
+          <div class="card day-card">
+            <div class="day-num">
+              <span class="n">Day ${d.day}</span>
+              <span class="d">${esc(fmtDate(d.date))}</span>
+            </div>
+            ${d.image ? `<img src="${esc(d.image)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}
+            <div class="day-body">
+              <h3>${esc(d.title ?? '')}</h3>
+              <div class="chips">
+                ${d.type === 'AT_SEA' ? '<span class="chip neutral">At sea</span>' : ''}
+                ${d.type === 'SCENIC' ? '<span class="chip">Scenic cruising</span>' : ''}
+                ${d.schedule ? `<span class="chip">${esc(d.schedule)}</span>` : ''}
+                ${d.embark ? '<span class="chip neutral">Embark</span>' : ''}
+                ${d.disembark ? '<span class="chip neutral">Disembark</span>' : ''}
+                ${d.tender ? '<span class="chip neutral">Tender port</span>' : ''}
+                ${d.overnight ? '<span class="chip neutral">Overnight</span>' : ''}
+              </div>
+              ${d.description ? `<p class="day-desc">${esc(d.description)}</p>` : ''}
+            </div>
+          </div>`).join('')}
+      </div>`
+      : `<p class="hint">Day-by-day plan not fetched yet — it's collected during polls. Hit “Poll now”.</p>`}
+    <h2 class="section-title">Change history for this sailing</h2>
+    ${changes.length
+      ? `<div class="changes timeline">${changes.map((c) => changeRow(c, { showItinerary: false })).join('')}</div>`
+      : `<p class="hint">No changes recorded for this sailing yet. Day mutations, price moves, and availability flips will appear here.</p>`}
   `;
 }
 
@@ -375,6 +450,7 @@ async function render() {
     else if (route === 'edit') await viewEditor(arg);
     else if (route === 'watch') await viewWatch(arg);
     else if (route === 'itinerary') await viewItinerary(decodeURIComponent(arg));
+    else if (route === 'sailing') await viewSailing(decodeURIComponent(arg));
     else if (route === 'changes') await viewChanges();
     else await viewHome();
   } catch (err) {

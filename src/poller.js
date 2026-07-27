@@ -1,6 +1,9 @@
 import { db, now } from './db.js';
 import * as ncl from './ncl.js';
-import { normalizeItinerary, diffItinerary, normalizePricing, diffPricing } from './differ.js';
+import {
+  normalizeItinerary, diffItinerary, normalizePricing, diffPricing,
+  normalizeDays, diffDays,
+} from './differ.js';
 
 // One poll at a time; status is exposed to the UI so it can show progress.
 let current = null;
@@ -27,6 +30,30 @@ function recordChange(itineraryCode, sailingId, type, oldVal, newVal, seeded = f
     // future emailer never floods on seed data.
     seeded ? now() : null
   );
+}
+
+// Fetch and diff one sailing's day-by-day plan. Baseline (first fetch) stores
+// silently; afterwards each mutated day becomes a DAY_CHANGED row.
+async function processSailingDays(itineraryCode, sailingId, packageId, baseline, counters) {
+  if (!packageId) return;
+  let events;
+  try {
+    events = await ncl.events(itineraryCode, packageId);
+  } catch (err) {
+    console.error(`[poll] day plan failed for sailing ${sailingId} (${itineraryCode}):`, err.message);
+    return;
+  }
+  const days = normalizeDays(events);
+  const prev = db.prepare(`SELECT days_json FROM sailings WHERE sailing_id = ?`).get(sailingId);
+  const prevDays = prev?.days_json ? JSON.parse(prev.days_json) : null;
+  if (prevDays) {
+    for (const d of diffDays(prevDays, days)) {
+      recordChange(itineraryCode, sailingId, 'DAY_CHANGED', d.old, d.new, baseline);
+      if (!baseline) counters.changes++;
+    }
+  }
+  db.prepare(`UPDATE sailings SET days_json=?, events_json=?, events_fetched_at=? WHERE sailing_id=?`)
+    .run(JSON.stringify(days), JSON.stringify(events), now(), sailingId);
 }
 
 async function processItinerary(raw, seeded, counters) {
@@ -68,9 +95,10 @@ async function processItinerary(raw, seeded, counters) {
   const hadSailings = !!existing?.sailings_fetched_at;
   const resp = await ncl.sailings(code);
   const seen = new Set();
-  for (const result of resp.results || []) {
+  const results = (resp.results || []).filter((r) => r.sailing?.sailingId);
+  const dayJobs = [];
+  for (const result of results) {
     const s = result.sailing;
-    if (!s?.sailingId) continue;
     seen.add(s.sailingId);
     const pricing = normalizePricing(result.stateroomTypesPricing);
     const prev = db.prepare(`SELECT * FROM sailings WHERE sailing_id = ?`).get(s.sailingId);
@@ -93,7 +121,15 @@ async function processItinerary(raw, seeded, counters) {
         `UPDATE sailings SET last_seen=?, removed_at=NULL, pricing_json=?, sail_start=?, sail_end=? WHERE sailing_id=?`
       ).run(ts, JSON.stringify(pricing), s.sailStartDate ?? null, s.sailEndDate ?? null, s.sailingId);
     }
+    dayJobs.push({ sailingId: s.sailingId, packageId: s.packageId ?? null });
   }
+  // Day plans fetch concurrently; ncl.js caps total in-flight requests.
+  let done = 0;
+  await Promise.all(dayJobs.map(async (j) => {
+    await processSailingDays(code, j.sailingId, j.packageId, seeded, counters);
+    done++;
+    if (current) current.message = `${code}: day plans ${done}/${dayJobs.length}…`;
+  }));
   const active = db.prepare(
     `SELECT sailing_id, sail_start, sail_end FROM sailings WHERE itinerary_code = ? AND removed_at IS NULL`
   ).all(code);
@@ -162,12 +198,12 @@ export async function pollWatches(watchIds = null) {
       counters.watches++;
     }
 
-    let i = 0;
-    for (const [code, { raw, seeded }] of matched) {
-      i++;
-      current.message = `Fetching sailings ${i}/${matched.size} (${code})…`;
+    let finished = 0;
+    await Promise.all([...matched.values()].map(async ({ raw, seeded }) => {
       await processItinerary(raw, seeded, counters);
-    }
+      finished++;
+      if (current) current.message = `Processed ${finished}/${matched.size} itineraries…`;
+    }));
 
     db.prepare(
       `UPDATE poll_runs SET finished_at=?, status='ok', watches_polled=?, changes_found=? WHERE id=?`

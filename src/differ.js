@@ -39,6 +39,42 @@ export function normalizePricing(stateroomTypesPricing) {
   return out;
 }
 
+// Day-by-day plan, normalized to what counts as a real mutation of the day:
+// which port (or sea/scenic day), the in-port schedule, and the flags that
+// change the character of the stop. Marketing copy and images are excluded.
+export function normalizeDays(events) {
+  return (events || []).map((d) => {
+    const ev = (d.events || [])[0] || {};
+    return {
+      day: d.day,
+      type: ev.eventType ?? null,               // PORT | AT_SEA | SCENIC
+      title: ev.title ?? null,
+      portCode: ev.portInfo?.code ?? null,
+      schedule: ev.portInfo?.dailySchedule ?? null,
+      tender: ev.portInfo?.isTender ?? false,
+      overnight: ev.portInfo?.isOverNight ?? false,
+    };
+  });
+}
+
+// → [{day, old, new}] with old/new null for removed/added days.
+export function diffDays(oldDays, newDays) {
+  if (!oldDays) return [];
+  const out = [];
+  const byDay = (arr) => new Map((arr || []).map((d) => [d.day, d]));
+  const oldMap = byDay(oldDays);
+  const newMap = byDay(newDays);
+  const allDays = [...new Set([...oldMap.keys(), ...newMap.keys()])].sort((a, b) => a - b);
+  for (const day of allDays) {
+    const o = oldMap.get(day);
+    const n = newMap.get(day);
+    if (!o || !n) { out.push({ day, old: o ?? null, new: n ?? null }); continue; }
+    const fields = ['type', 'title', 'portCode', 'schedule', 'tender', 'overnight'];
+    if (fields.some((f) => (o[f] ?? null) !== (n[f] ?? null))) out.push({ day, old: o, new: n });
+  }
+  return out;
+}
+
 // Per-category comparison → change rows. A status flip is AVAILABILITY_CHANGED;
 // a price move while available is PRICE_CHANGED.
 export function diffPricing(oldPricing, newPricing) {

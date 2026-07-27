@@ -88,4 +88,13 @@ db.exec(`
   );
 `);
 
+// Additive migrations for existing databases.
+for (const ddl of [
+  `ALTER TABLE sailings ADD COLUMN days_json TEXT`,
+  `ALTER TABLE sailings ADD COLUMN events_json TEXT`,
+  `ALTER TABLE sailings ADD COLUMN events_fetched_at TEXT`,
+]) {
+  try { db.exec(ddl); } catch { /* column already exists */ }
+}
+
 export const now = () => new Date().toISOString();
