@@ -30,6 +30,11 @@ function catColumns(sailings) {
   return codes.map((code) => [code, seen.get(code)]);
 }
 
+const lineSite = (line) => ({
+  ncl: 'ncl.com', celebrity: 'celebritycruises.com',
+  viking: 'vikingcruises.com', virgin: 'virginvoyages.com',
+}[line] ?? 'cruise line site');
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
@@ -251,7 +256,7 @@ function itineraryCard(it, { expandable = true } = {}) {
           <span class="price">${it.fromPrice != null ? `<span class="from">from</span> ${fmtMoney(it.fromPrice)}` : ''}</span>
           <span class="count">${it.sailingCount} sailing${it.sailingCount === 1 ? '' : 's'}</span>
           <a href="#/itinerary/${esc(it.code)}" onclick="event.stopPropagation()">History</a>
-          <a href="${esc(it.nclUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(it.line === 'celebrity' ? 'celebritycruises.com' : 'ncl.com')} ↗</a>
+          <a href="${esc(it.nclUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(lineSite(it.line))} ↗</a>
         </div>
       </div>
     </div>
@@ -297,7 +302,7 @@ async function viewItinerary(code) {
       <h1>${esc(it.title)}</h1>
       <div class="sub">${esc(it.ship ?? '')} · ${it.durationDays} ${esc(it.durationUnit ?? 'day')}s · sails from ${esc(it.embPort ?? '?')}
         ${it.watches.length ? '· watched by ' + it.watches.map((w) => `<a href="#/watch/${w.id}">${esc(w.name)}</a>`).join(', ') : ''}
-        · <a href="${esc(it.nclUrl)}" target="_blank" rel="noopener">view on ${esc(it.line === 'celebrity' ? 'celebritycruises.com' : 'ncl.com')} ↗</a></div>
+        · <a href="${esc(it.nclUrl)}" target="_blank" rel="noopener">view on ${esc(lineSite(it.line))} ↗</a></div>
     </div>
     ${itineraryCard(it, { expandable: false })}
     <h2 class="section-title">Change history</h2>
@@ -389,9 +394,9 @@ async function viewEditor(editId = null) {
     <div class="card editor">
       <label>Name (optional)</label>
       <input type="text" id="wName" placeholder="e.g. Alaska next summer" value="${esc(existing?.name ?? '')}">
-      <label>Paste a cruise search link (NCL or Celebrity)</label>
-      <input type="text" id="wUrl" placeholder="https://www.ncl.com/vacations?destinations=ALASKA… or https://www.celebritycruises.com/cruises?search=…" inputmode="url">
-      <p class="hint">Filter a search on <a href="https://www.ncl.com/vacations" target="_blank" rel="noopener">ncl.com/vacations ↗</a> or <a href="https://www.celebritycruises.com/cruises" target="_blank" rel="noopener">celebritycruises.com/cruises ↗</a>, copy the address, paste it here.</p>
+      <label>Paste a cruise search link (NCL, Celebrity, Viking, or Virgin)</label>
+      <input type="text" id="wUrl" placeholder="https://www.ncl.com/vacations?destinations=ALASKA… or a Celebrity / Viking / Virgin search URL" inputmode="url">
+      <p class="hint">Filter a search on <a href="https://www.ncl.com/vacations" target="_blank" rel="noopener">ncl.com ↗</a>, <a href="https://www.celebritycruises.com/cruises" target="_blank" rel="noopener">celebritycruises.com ↗</a>, or <a href="https://www.virginvoyages.com/book/voyage-planner/find-a-voyage" target="_blank" rel="noopener">virginvoyages.com ↗</a> and paste the address. For <a href="https://www.vikingcruises.com/oceans/search-cruises/index.html" target="_blank" rel="noopener">Viking ↗</a>, paste a specific cruise's page (or the search page to watch everything, adding ?q=words to narrow).</p>
       <div class="or">— or pick NCL filters —</div>
       <div id="pickers"><p class="hint">Loading NCL filter options…</p></div>
       <div class="editor-actions">

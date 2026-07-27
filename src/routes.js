@@ -141,7 +141,7 @@ function itineraryCard(row) {
     disembPort: row.disemb_port,
     ports: parseJson(row.ports_json, []),
     durationDays: row.duration_days,
-    durationUnit: row.line === 'celebrity' ? 'night' : 'day',
+    durationUnit: ['celebrity', 'virgin'].includes(row.line) ? 'night' : 'day',
     image: row.image,
     nclUrl: provider.itineraryUrl(row),
     deals: (raw.deals || []).map((d) => d.title),
