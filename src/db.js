@@ -100,3 +100,9 @@ for (const ddl of [
 }
 
 export const now = () => new Date().toISOString();
+
+// A server restart mid-poll leaves a run stuck at 'running' — close it out.
+db.prepare(
+  `UPDATE poll_runs SET status='failed', finished_at=?, error='interrupted by server restart'
+   WHERE finished_at IS NULL`
+).run(now());

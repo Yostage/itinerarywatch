@@ -241,7 +241,10 @@ function sailingsTable(it) {
           ${cols.map(([code]) => {
             const p = s.pricing?.[code];
             if (!p) return '<td>—</td>';
-            if (p.status === 'AVAILABLE') return `<td>${fmtMoney(p.combinedPrice)}</td>`;
+            if (p.status === 'AVAILABLE') {
+              // some lines (Viking) report a category as bookable without a price
+              return `<td>${p.combinedPrice != null ? fmtMoney(p.combinedPrice) : '<span class="new-flag">✓</span>'}</td>`;
+            }
             if (p.status === 'SOLD_OUT') return '<td class="soldout">Sold out</td>';
             return `<td class="solo">${esc(p.statusText || p.status)}</td>`;
           }).join('')}
