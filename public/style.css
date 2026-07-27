@@ -309,6 +309,26 @@ table.compare { border-collapse: collapse; font-size: .85rem; min-width: 100%; }
 .route-del { text-decoration: line-through; color: var(--bad); }
 .route-add { color: var(--good); font-weight: 650; }
 
+/* itinerary route map */
+#itinMap {
+  height: 320px; margin-top: .9rem;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface2);
+}
+.port-dot {
+  width: 22px; height: 22px; border-radius: 50%;
+  background: var(--accent); color: var(--accent-ink);
+  font: 700 11px/22px "Segoe UI", system-ui, sans-serif; text-align: center;
+  border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4);
+}
+.port-dot.wide { width: auto; min-width: 22px; padding: 0 5px; border-radius: 11px; }
+.leaflet-popup-content { font: 13px/1.4 "Segoe UI", system-ui, sans-serif; }
+@media (prefers-color-scheme: dark) {
+  .leaflet-tile { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9); }
+  .leaflet-container { background: #16232c; }
+  .port-dot { border-color: #16232c; }
+}
+
 /* fresh-since-last-visit */
 .change.fresh { border-left: 3px solid var(--accent); }
 .seen-divider { text-align: center; color: var(--muted); font-size: .75rem; margin: .5rem 0; }

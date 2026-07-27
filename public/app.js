@@ -582,6 +582,79 @@ async function viewWatch(id) {
   };
 }
 
+// Route map: numbered clickable dots along the port sequence.
+function initItineraryMap(route, firstSailingId) {
+  const el = document.getElementById('itinMap');
+  if (!el || typeof L === 'undefined') return;
+  const stops = route
+    .map((name, i) => ({ name, i, coord: window.resolvePortCoord?.(name) }))
+    .filter((s) => s.coord);
+  if (stops.length < 2) { el.remove(); return; }
+  const map = L.map(el, { scrollWheelZoom: false, attributionControl: true });
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 12,
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(map);
+  // Curved legs: each leg is a quadratic arc bowed away from the centroid of
+  // the route's other ports. Ports trace the coastline, so "away from the
+  // other ports" reliably means "toward open water" on coastal itineraries.
+  const curvePts = [];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i].coord, b = stops[i + 1].coord;
+    const scale = Math.cos(((a[0] + b[0]) / 2) * Math.PI / 180);
+    const ax = a[1] * scale, ay = a[0], bx = b[1] * scale, by = b[0];
+    const dx = bx - ax, dy = by - ay;
+    const len = Math.hypot(dx, dy) || 1e-9;
+    let px = -dy / len, py = dx / len;
+    const others = stops.filter((_, j) => j !== i && j !== i + 1);
+    if (others.length) {
+      const cx = others.reduce((s, o) => s + o.coord[1] * scale, 0) / others.length;
+      const cy = others.reduce((s, o) => s + o.coord[0], 0) / others.length;
+      if ((cx - (ax + bx) / 2) * px + (cy - (ay + by) / 2) * py > 0) { px = -px; py = -py; }
+    }
+    const k = 0.18;
+    const qx = (ax + bx) / 2 + px * len * k;
+    const qy = (ay + by) / 2 + py * len * k;
+    for (let t = (i === 0 ? 0 : 1); t <= 20; t++) {
+      const u = t / 20;
+      const x = (1 - u) ** 2 * ax + 2 * (1 - u) * u * qx + u * u * bx;
+      const y = (1 - u) ** 2 * ay + 2 * (1 - u) * u * qy + u * u * by;
+      curvePts.push([y, x / scale]);
+    }
+  }
+  L.polyline(curvePts, {
+    color: '#0e7c86', weight: 2.5, dashArray: '6 6', opacity: 0.85,
+  }).addTo(map);
+  // Round trips start and end at the same pier — merge co-located stops into
+  // one dot labeled with both sequence numbers.
+  const byCoord = new Map();
+  stops.forEach((s, seq) => {
+    const key = s.coord.join(',');
+    if (!byCoord.has(key)) byCoord.set(key, { coord: s.coord, name: s.name, seqs: [] });
+    byCoord.get(key).seqs.push(seq + 1);
+  });
+  for (const { coord, name, seqs } of byCoord.values()) {
+    const label = seqs.join('·');
+    const marker = L.marker(coord, {
+      icon: L.divIcon({
+        className: 'port-dot-wrap',
+        html: `<div class="port-dot ${label.length > 2 ? 'wide' : ''}">${label}</div>`,
+        iconSize: [22, 22], iconAnchor: [11, 11],
+      }),
+    }).addTo(map);
+    marker.bindPopup(
+      `<strong>Stop ${seqs.join(' & ')}</strong> · ${name}` +
+      (firstSailingId ? `<br><a href="#/sailing/${encodeURIComponent(firstSailingId)}">day-by-day plan →</a>` : '')
+    );
+  }
+  map.fitBounds(L.latLngBounds(stops.map((s) => s.coord)), { padding: [28, 28] });
+  const unmapped = route.filter((name) => !window.resolvePortCoord?.(name));
+  if (unmapped.length) {
+    el.insertAdjacentHTML('afterend',
+      `<p class="hint">Not on the map (no coordinates yet): ${unmapped.map(esc).join(', ')}</p>`);
+  }
+}
+
 async function viewItinerary(code) {
   const it = await api(`/itineraries/${encodeURIComponent(code)}`);
   document.title = `${it.title} — ItineraryWatch`;
@@ -594,11 +667,17 @@ async function viewItinerary(code) {
         · <a href="${esc(it.nclUrl)}" target="_blank" rel="noopener">view on ${esc(lineSite(it.line))} ↗</a></div>
     </div>
     ${itineraryCard(it, { expandable: false })}
+    <div id="itinMap"></div>
     <h2 class="section-title">Change history</h2>
     ${changes.length
       ? `<div class="changes timeline">${changes.map((c) => changeRow({ ...c, itineraryCode: null }, { showItinerary: false })).join('')}</div>`
       : `<p class="hint">No changes since we started watching (${esc(fmtDate(it.firstSeen))}). Changes to the route, sailing list, prices, and availability will appear here.</p>`}
   `;
+  const route = [it.embPort, ...(it.ports || []), it.disembPort]
+    .filter(Boolean)
+    .filter((p, i, arr) => p !== arr[i - 1]); // drop consecutive repeats
+  const firstActive = it.sailings.find((s) => !s.removedAt);
+  initItineraryMap(route, firstActive?.sailingId);
 }
 
 async function viewSailing(id) {
