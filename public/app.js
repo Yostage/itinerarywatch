@@ -670,6 +670,29 @@ async function viewChanges() {
 /* ---------- shortlist / compare ---------- */
 let comparePerNight = false; // toggle: total vs per-night pricing
 
+// Cruise lines name the same cabin tier differently (Inside / Interior /
+// Insider…). The compare board aligns them on canonical tiers; each cell
+// keeps the line's own label so nothing is misrepresented.
+const CABIN_TIERS = [
+  ['inside', 'Inside'],
+  ['ocean', 'Ocean view'],
+  ['balcony', 'Balcony'],
+  ['premium', 'Premium balcony'],
+  ['suite', 'Suite'],
+  ['solo', 'Solo studio'],
+  ['other', 'Other'],
+];
+const TIER_OF = {
+  INSIDE: 'inside', INTERIOR: 'inside', INSIDER: 'inside',
+  OCEANVIEW: 'ocean', OUTSIDE: 'ocean', SEA_VIEW: 'ocean',
+  BALCONY: 'balcony', SEA_TERRACE: 'balcony', VERANDA: 'balcony',
+  MINISUITE: 'premium', CONCIERGE: 'premium', AQUA: 'premium',
+  HAVEN: 'suite', DELUXE: 'suite', SUITE: 'suite',
+  ROCKSTAR_SUITES: 'suite', MEGA_ROCKSTAR: 'suite', MEGA_ROCKSTAR_SUITES: 'suite',
+  STUDIO: 'solo',
+};
+const tierOf = (code) => (code === 'FARE' ? null : TIER_OF[code] ?? 'other');
+
 async function viewShortlist() {
   document.title = 'Shortlist — ItineraryWatch';
   const ids = shortlist.get();
@@ -694,7 +717,8 @@ async function viewShortlist() {
       .filter((p) => p.status === 'AVAILABLE' && p.combinedPrice != null).map((p) => p.combinedPrice);
     return prices.length ? Math.min(...prices) : null;
   };
-  const catRows = catColumns(sailings.map((s) => ({ pricing: s.pricing })));
+  const tiersPresent = CABIN_TIERS.filter(([tier]) =>
+    sailings.some((s) => Object.keys(s.pricing || {}).some((code) => tierOf(code) === tier)));
   const bestFrom = Math.min(...sailings.map((s) => {
     const m = minAvail(s);
     const n = nights(s);
@@ -727,11 +751,17 @@ async function viewShortlist() {
           const norm = m == null ? null : (comparePerNight && n ? m / n : m);
           return `<td class="${norm != null && norm === bestFrom ? 'best' : ''}">${price(s, m)}</td>`;
         })}
-        ${catRows.map(([code, label]) => row(label, (s) => {
-          const p = s.pricing?.[code];
-          if (!p) return '<td>—</td>';
-          if (p.status === 'AVAILABLE') return `<td>${p.combinedPrice != null ? price(s, p.combinedPrice) : '✓'}</td>`;
-          return `<td class="soldout">${esc(p.statusText || 'Sold out')}</td>`;
+        ${tiersPresent.map(([tier, label]) => row(label, (s) => {
+          const entries = Object.entries(s.pricing || {}).filter(([code]) => tierOf(code) === tier);
+          if (!entries.length) return '<td>—</td>';
+          const avail = entries.filter(([, p]) => p.status === 'AVAILABLE');
+          if (!avail.length) return `<td class="soldout">${esc(entries[0][1].statusText || 'Sold out')}</td>`;
+          const priced = avail.filter(([, p]) => p.combinedPrice != null)
+            .sort((a, b) => a[1].combinedPrice - b[1].combinedPrice);
+          const [, best] = priced[0] ?? avail[0];
+          return `<td title="${esc(avail.map(([, p]) => p.title).join(', '))}">
+            ${best.combinedPrice != null ? price(s, best.combinedPrice) : '✓'}
+            <span class="hint">${esc(best.title)}</span></td>`;
         })).join('')}
       </tbody>
     </table></div>
@@ -756,7 +786,8 @@ async function viewCalendar() {
           .filter((p) => p.status === 'AVAILABLE' && p.combinedPrice != null).map((p) => p.combinedPrice);
         sailings.push({
           sailingId: s.sailingId,
-          date: String(s.sailStart).slice(0, 10),
+          start: String(s.sailStart).slice(0, 10),
+          end: String(s.sailEnd ?? s.sailStart).slice(0, 10),
           title: it.title,
           line: it.line,
           from: prices.length ? Math.min(...prices) : null,
@@ -764,12 +795,16 @@ async function viewCalendar() {
       }
     }
   }
-  const byDate = new Map();
-  for (const s of sailings) {
-    if (!byDate.has(s.date)) byDate.set(s.date, []);
-    byDate.get(s.date).push(s);
-  }
-  const months = [...new Set(sailings.map((s) => s.date.slice(0, 7)))].sort();
+  // A sailing appears in every month its band touches.
+  const months = [...new Set(sailings.flatMap((s) => {
+    const out = [];
+    const d = new Date(s.start.slice(0, 7) + '-01T00:00:00');
+    while (d.toISOString().slice(0, 7) <= s.end.slice(0, 7)) {
+      out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+      d.setMonth(d.getMonth() + 1);
+    }
+    return out;
+  }))].sort();
   if (!months.length) {
     $app.innerHTML = '<div class="empty"><p>No upcoming sailings on your watches yet.</p></div>';
     return;
@@ -778,33 +813,68 @@ async function viewCalendar() {
   if (!calMonth || !months.includes(calMonth)) calMonth = months.find((m) => m >= thisMonth) ?? months[0];
   const idx = months.indexOf(calMonth);
   const [Y, M] = calMonth.split('-').map(Number);
-  const firstDow = new Date(Y, M - 1, 1).getDay();
   const daysIn = new Date(Y, M, 0).getDate();
   const today = new Date().toISOString().slice(0, 10);
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-  const cells = [];
-  for (let i = 0; i < firstDow; i++) cells.push('<div class="cal-cell out"></div>');
-  for (let d = 1; d <= daysIn; d++) {
-    const date = `${calMonth}-${String(d).padStart(2, '0')}`;
-    const chips = (byDate.get(date) ?? []).map((s) =>
-      `<a class="cal-chip l-${esc(s.line)}" href="#/sailing/${esc(s.sailingId)}" title="${esc(s.title)}">
-        ${s.from != null ? fmtMoney(s.from) + ' ' : ''}${esc(s.title)}</a>`).join('');
-    cells.push(`<div class="cal-cell ${date === today ? 'today' : ''}"><span class="d">${d}</span>${chips}</div>`);
+  // Build week rows; each sailing renders as a band segment per week it
+  // touches, stacked into the first free lane. Squared edges mark a voyage
+  // continuing beyond the week (or month) boundary.
+  const weeks = [];
+  const cursor = new Date(Y, M - 1, 1);
+  cursor.setDate(cursor.getDate() - cursor.getDay()); // back to Sunday
+  while (cursor <= new Date(Y, M - 1, daysIn)) {
+    const days = [];
+    for (let i = 0; i < 7; i++) {
+      days.push(new Date(cursor));
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    weeks.push(days);
   }
-  const monthName = new Date(Y, M - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const monthSailings = sailings
+    .filter((s) => s.start <= iso(weeks[weeks.length - 1][6]) && s.end >= iso(weeks[0][0]))
+    .sort((a, b) => a.start.localeCompare(b.start) || b.end.localeCompare(a.end));
 
+  const weekHtml = weeks.map((days) => {
+    const wStart = iso(days[0]);
+    const wEnd = iso(days[6]);
+    const dayCells = days.map((d, i) => {
+      const dIso = iso(d);
+      const out = d.getMonth() !== M - 1;
+      return `<div class="cal-day ${out ? 'out' : ''}" style="grid-column:${i + 1}">
+        <span class="d ${dIso === today ? 'today' : ''}">${d.getDate()}</span></div>`;
+    }).join('');
+    const laneEnds = []; // per lane, the last occupied column
+    const bands = monthSailings
+      .filter((s) => s.start <= wEnd && s.end >= wStart)
+      .map((s) => {
+        const c0 = s.start < wStart ? 0 : days.findIndex((d) => iso(d) === s.start);
+        const c1 = s.end > wEnd ? 6 : days.findIndex((d) => iso(d) === s.end);
+        let lane = laneEnds.findIndex((endCol) => endCol < c0);
+        if (lane === -1) { lane = laneEnds.length; laneEnds.push(c1); } else laneEnds[lane] = c1;
+        const contL = s.start < wStart;
+        const contR = s.end > wEnd;
+        return `<a class="cal-band l-${esc(s.line)} ${contL ? 'cont-l' : ''} ${contR ? 'cont-r' : ''}"
+          style="grid-column:${c0 + 1}/${c1 + 2};grid-row:${lane + 2}"
+          href="#/sailing/${esc(s.sailingId)}" title="${esc(s.title)} · ${esc(fmtDate(s.start))} – ${esc(fmtDate(s.end))}">
+          ${contL ? '…' : ''}${s.from != null ? fmtMoney(s.from) + ' ' : ''}${esc(s.title)}</a>`;
+      }).join('');
+    return `<div class="cal-week">${dayCells}${bands}</div>`;
+  }).join('');
+
+  const monthName = new Date(Y, M - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   $app.innerHTML = `
     <div class="page-head"><h1>Calendar</h1>
-      <div class="sub">Every watched sailing, across all cruise lines. Tap a sailing for its day-by-day plan.</div>
+      <div class="sub">Every watched sailing, across all cruise lines — bands span the full voyage. Tap one for its day-by-day plan.</div>
     </div>
     <div class="cal-head">
       <button class="btn small ghost" id="calPrev" ${idx <= 0 ? 'disabled' : ''}>← ${idx > 0 ? esc(months[idx - 1]) : ''}</button>
       <h2>${esc(monthName)}</h2>
       <button class="btn small ghost" id="calNext" ${idx >= months.length - 1 ? 'disabled' : ''}>${idx < months.length - 1 ? esc(months[idx + 1]) : ''} →</button>
     </div>
-    <div class="cal-grid">
-      ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
-      ${cells.join('')}
+    <div class="cal-sheet">
+      <div class="cal-dows">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}</div>
+      ${weekHtml}
     </div>
   `;
   document.getElementById('calPrev').onclick = () => { calMonth = months[idx - 1]; render(); };
