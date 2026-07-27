@@ -35,6 +35,14 @@ const lineSite = (line) => ({
   viking: 'vikingcruises.com', virgin: 'virginvoyages.com',
 }[line] ?? 'cruise line site');
 
+// Brand-colored monogram badges (no external logo assets — works offline).
+const lineIcon = (line) => ({
+  ncl: '<span class="lineicon li-ncl">NCL</span>',
+  celebrity: '<span class="lineicon li-celebrity">X</span>',
+  viking: '<span class="lineicon li-viking">VIK</span>',
+  virgin: '<span class="lineicon li-virgin">VV</span>',
+}[line] ?? '');
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
@@ -170,12 +178,14 @@ function describeChange(c) {
 
 function changeRow(c, { showItinerary = true } = {}) {
   const d = describeChange(c);
-  const itinLink = showItinerary && c.itineraryCode
-    ? `<a class="itin" href="#/itinerary/${esc(c.itineraryCode)}">${esc(c.itineraryTitle || c.itineraryCode)}${c.ship ? ' · ' + esc(c.ship) : ''}</a>`
-    : '';
+  const context = [];
+  if (showItinerary && c.itineraryCode) {
+    context.push(`<a href="#/itinerary/${esc(c.itineraryCode)}">${esc(c.itineraryTitle || c.itineraryCode)}${c.ship ? ' · ' + esc(c.ship) : ''}</a>`);
+  }
+  if (c.sailingId) context.push(`<a href="#/sailing/${esc(c.sailingId)}">sailing →</a>`);
   return `<div class="change">
     <span class="tag ${d.cls}">${esc(d.tag)}</span>
-    <span class="what">${d.html}${itinLink}</span>
+    <span class="what">${d.html}${context.length ? `<span class="itin">${context.join(' · ')}</span>` : ''}</span>
     <time>${esc(fmtAgo(c.detectedAt))}</time>
   </div>`;
 }
@@ -213,7 +223,7 @@ async function viewHome() {
 }
 
 function paramChips(w) {
-  const lineChip = w.lineLabel ? `<span class="chip">${esc(w.lineLabel)}</span>` : '';
+  const lineChip = w.lineLabel ? `<span class="chip">${lineIcon(w.line)}${esc(w.lineLabel)}</span>` : '';
   return lineChip + (w.chips || []).map((c) => `<span class="chip neutral">${esc(c)}</span>`).join('');
 }
 
@@ -249,7 +259,7 @@ function itineraryCard(it, { expandable = true } = {}) {
     <div class="itin-head" ${expandable ? `onclick="toggleSailings('${esc(it.code)}')"` : ''}>
       ${img}
       <div class="itin-body">
-        <span class="ship">${esc(it.ship ?? '')}${it.lineLabel ? ` <span class="chip neutral linechip">${esc(it.lineLabel)}</span>` : ''}</span>
+        <span class="ship">${esc(it.ship ?? '')}${it.line ? ` ${lineIcon(it.line)}` : ''}</span>
         <h3>${esc(it.title)}</h3>
         <div class="ports">${esc((it.ports || []).join(' · '))}</div>
         <div class="row">
@@ -275,6 +285,7 @@ async function viewWatch(id) {
   $app.innerHTML = `
     <div class="page-head">
       <h1>${esc(watch.name)}</h1>
+      <button class="btn small" id="pollWatch">Poll this watch</button>
       <a class="btn small ghost" href="#/edit/${watch.id}">Edit</a>
       <button class="btn small danger" id="delWatch">Delete</button>
       <div class="sub">
@@ -286,6 +297,10 @@ async function viewWatch(id) {
       ? `<div class="itin-list">${itineraries.map((it) => itineraryCard(it)).join('')}</div>`
       : `<div class="empty"><p>${watch.lastPolledAt ? 'No itineraries match this search right now.' : '⏳ First check is running — results will appear shortly.'}</p></div>`}
   `;
+  document.getElementById('pollWatch').onclick = async () => {
+    try { await api('/poll', { method: 'POST', body: { watchId: watch.id } }); } catch { /* already running */ }
+    refreshStatus();
+  };
   document.getElementById('delWatch').onclick = async () => {
     if (!confirm(`Delete watch “${watch.name}”?`)) return;
     await api(`/watches/${watch.id}`, { method: 'DELETE' });
@@ -378,6 +393,91 @@ async function viewChanges() {
   `;
 }
 
+/* ---------- watch editor ---------- */
+const EDITOR_LINES = [['ncl', 'Norwegian'], ['celebrity', 'Celebrity'], ['viking', 'Viking'], ['virgin', 'Virgin Voyages']];
+const LINE_HOSTS = { 'ncl.com': 'ncl', 'celebritycruises.com': 'celebrity', 'vikingcruises.com': 'viking', 'virginvoyages.com': 'virgin' };
+const lineForUrl = (v) => {
+  try {
+    const h = new URL(v).hostname.replace(/^www\./, '');
+    return LINE_HOSTS[h] ?? Object.entries(LINE_HOSTS).find(([host]) => h.endsWith('.' + host))?.[1] ?? null;
+  } catch { return null; }
+};
+const lastDayOfMonth = (ym) => {
+  const [y, m] = ym.split('-').map(Number);
+  return `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
+};
+
+// Per-line: picks (dim → Set of codes) → URL, and URL → picks.
+const URL_BUILDERS = {
+  ncl(picks) {
+    const sp = new URLSearchParams();
+    for (const dim of ['destinations', 'durations', 'dates', 'embPorts', 'ships']) {
+      if (picks[dim]?.size) sp.set(dim, [...picks[dim]].join(','));
+    }
+    return sp.toString() ? `https://www.ncl.com/vacations?${sp}` : '';
+  },
+  celebrity(picks) {
+    const tokens = [];
+    if (picks.visiting?.size) tokens.push(`visiting:${[...picks.visiting].join(',')}`);
+    if (picks.startDate?.size) {
+      const months = [...picks.startDate].sort();
+      tokens.push(`startDate:${months[0]}-01~${lastDayOfMonth(months[months.length - 1])}`);
+    }
+    if (picks.nights?.size) tokens.push(`nights:${[...picks.nights].join(',')}`);
+    if (picks.ship?.size) tokens.push(`ship:${[...picks.ship].join(',')}`);
+    if (!tokens.length) return '';
+    const sp = new URLSearchParams({ country: 'USA', search: tokens.join('|') });
+    return `https://www.celebritycruises.com/cruises?${sp}`;
+  },
+  viking(picks) {
+    const section = picks.section?.size ? [...picks.section][0] : 'oceans';
+    return `https://www.vikingcruises.com/${section}/search-cruises/index.html`;
+  },
+  virgin(picks) {
+    const sp = new URLSearchParams();
+    if (picks.selectedRegions?.size) sp.set('selectedRegions', [...picks.selectedRegions].join(','));
+    if (picks.selectedPorts?.size) sp.set('selectedPorts', [...picks.selectedPorts].join(','));
+    if (![...sp.keys()].length) return '';
+    sp.set('currencyCode', 'USD');
+    return `https://www.virginvoyages.com/book/voyage-planner/find-a-voyage?${sp}`;
+  },
+};
+
+const URL_PARSERS = {
+  ncl(u, picks) {
+    for (const dim of ['destinations', 'durations', 'dates', 'embPorts', 'ships']) {
+      const val = u.searchParams.get(dim);
+      picks[dim] = new Set(val ? val.split(',') : []);
+    }
+  },
+  celebrity(u, picks) {
+    for (const dim of ['visiting', 'startDate', 'nights', 'ship']) picks[dim] = new Set();
+    for (const token of (u.searchParams.get('search') ?? '').split('|')) {
+      const [k, v = ''] = token.split(':');
+      if (k === 'visiting' || k === 'nights' || k === 'ship') picks[k] = new Set(v.split(',').filter(Boolean));
+      if (k === 'startDate') {
+        const [a, b] = v.split('~');
+        if (a) {
+          const end = (b ?? a).slice(0, 7);
+          for (let d = new Date(a.slice(0, 7) + '-01T00:00:00'); d.toISOString().slice(0, 7) <= end; d.setMonth(d.getMonth() + 1)) {
+            picks.startDate.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+          }
+        }
+      }
+    }
+  },
+  viking(u, picks) {
+    const seg = u.pathname.split('/').filter(Boolean)[0];
+    picks.section = new Set(['oceans', 'rivers', 'expeditions'].includes(seg) ? [seg] : []);
+  },
+  virgin(u, picks) {
+    for (const dim of ['selectedRegions', 'selectedPorts']) {
+      const val = u.searchParams.get(dim);
+      picks[dim] = new Set(val ? val.split(',') : []);
+    }
+  },
+};
+
 async function viewEditor(editId = null) {
   document.title = (editId ? 'Edit watch' : 'New watch') + ' — ItineraryWatch';
   let existing = null;
@@ -385,20 +485,26 @@ async function viewEditor(editId = null) {
     const all = await api('/watches');
     existing = all.find((w) => w.id === Number(editId));
   }
-  const picks = {};      // dimension -> Set of codes
-  if (existing) {
-    for (const [k, v] of Object.entries(existing.params)) picks[k] = new Set(String(v).split(','));
-  }
+  let currentLine = existing?.line ?? 'ncl';
+  let picks = {};
+  const optionsCache = {};
+
   $app.innerHTML = `
     <div class="page-head"><h1>${existing ? 'Edit watch' : 'New watch'}</h1></div>
     <div class="card editor">
+      <label>Cruise line</label>
+      <div class="seg" id="lineTabs">
+        ${EDITOR_LINES.map(([l, name]) => `
+          <button type="button" class="segbtn" data-line="${l}">${lineIcon(l)} ${esc(name)}</button>`).join('')}
+      </div>
       <label>Name (optional)</label>
       <input type="text" id="wName" placeholder="e.g. Alaska next summer" value="${esc(existing?.name ?? '')}">
-      <label>Paste a cruise search link (NCL, Celebrity, Viking, or Virgin)</label>
-      <input type="text" id="wUrl" placeholder="https://www.ncl.com/vacations?destinations=ALASKA… or a Celebrity / Viking / Virgin search URL" inputmode="url">
-      <p class="hint">Filter a search on <a href="https://www.ncl.com/vacations" target="_blank" rel="noopener">ncl.com ↗</a>, <a href="https://www.celebritycruises.com/cruises" target="_blank" rel="noopener">celebritycruises.com ↗</a>, or <a href="https://www.virginvoyages.com/book/voyage-planner/find-a-voyage" target="_blank" rel="noopener">virginvoyages.com ↗</a> and paste the address. For <a href="https://www.vikingcruises.com/oceans/search-cruises/index.html" target="_blank" rel="noopener">Viking ↗</a>, paste a specific cruise's page (or the search page to watch everything, adding ?q=words to narrow).</p>
-      <div class="or">— or pick NCL filters —</div>
-      <div id="pickers"><p class="hint">Loading NCL filter options…</p></div>
+      <label>Watch URL <span class="hint-inline">— builds live from the pickers, or paste a search URL from the cruise line's site</span></label>
+      <div class="url-row">
+        <input type="text" id="wUrl" placeholder="Pick filters below, or paste a search URL…" inputmode="url" value="${esc(existing?.url ?? '')}">
+        <a id="wUrlOpen" class="btn small ghost" target="_blank" rel="noopener" hidden>Open ↗</a>
+      </div>
+      <div id="pickers"><p class="hint">Loading filter options…</p></div>
       <div class="editor-actions">
         <button class="btn" id="wSave">${existing ? 'Save changes' : 'Create watch'}</button>
         <a class="btn ghost" href="${existing ? '#/watch/' + existing.id : '#/'}">Cancel</a>
@@ -406,49 +512,125 @@ async function viewEditor(editId = null) {
       <div class="error-box" id="wError"></div>
     </div>`;
 
-  // pickers
-  (async () => {
-    try {
-      const dims = await api('/ncl/filters');
-      const order = ['destinations', 'durations', 'dates', 'embPorts', 'ships'];
-      const nice = { destinations: 'Destination', durations: 'Duration (days)', dates: 'Sailing month', embPorts: 'Departure port', ships: 'Ship' };
-      document.getElementById('pickers').innerHTML = order
-        .filter((k) => dims[k])
-        .map((k) => `
-          <label>${esc(nice[k] || k)}</label>
-          <div class="pickgroup" data-dim="${k}">
-            ${dims[k].options.map((o) => `
-              <button type="button" class="pick ${picks[k]?.has(o.code) ? 'on' : ''}" data-code="${esc(o.code)}">
-                ${esc(o.title)}${k === 'dates' ? ' ' + esc(String(o.code).split('-')[1] ?? '') : ''}
-              </button>`).join('')}
-          </div>`).join('');
-      document.getElementById('pickers').addEventListener('click', (e) => {
-        const btn = e.target.closest('.pick');
-        if (!btn) return;
-        const dim = btn.closest('.pickgroup').dataset.dim;
-        picks[dim] ??= new Set();
-        if (picks[dim].has(btn.dataset.code)) { picks[dim].delete(btn.dataset.code); btn.classList.remove('on'); }
-        else { picks[dim].add(btn.dataset.code); btn.classList.add('on'); }
-      });
-    } catch (err) {
-      document.getElementById('pickers').innerHTML =
-        `<p class="hint">Couldn't load NCL filter options (${esc(err.message)}). You can still paste a URL above.</p>`;
+  const $url = document.getElementById('wUrl');
+  const $open = document.getElementById('wUrlOpen');
+  const $pickers = document.getElementById('pickers');
+
+  const refreshOpen = () => {
+    const v = $url.value.trim();
+    $open.hidden = !v;
+    if (v) $open.href = v;
+  };
+  const refreshTabs = () => {
+    document.querySelectorAll('.segbtn').forEach((b) => b.classList.toggle('on', b.dataset.line === currentLine));
+  };
+  const applyPickClasses = () => {
+    $pickers.querySelectorAll('.pickgroup').forEach((g) => {
+      g.querySelectorAll('.pick').forEach((btn) =>
+        btn.classList.toggle('on', picks[g.dataset.dim]?.has(btn.dataset.code) ?? false));
+    });
+  };
+  const syncUrlFromPicks = () => {
+    $url.value = URL_BUILDERS[currentLine](picks);
+    refreshOpen();
+  };
+  const parseUrlIntoPicks = () => {
+    let u;
+    try { u = new URL($url.value.trim()); } catch { return; }
+    if (lineForUrl($url.value.trim()) !== currentLine) return;
+    picks = {};
+    URL_PARSERS[currentLine](u, picks);
+    // Some sites accept prefix variants of their own codes (e.g. Celebrity's
+    // visiting:CARI vs option code CARIB) — snap to the canonical option code.
+    const dims = optionsCache[currentLine];
+    if (dims) {
+      for (const [dim, set] of Object.entries(picks)) {
+        const codes = (dims[dim]?.options ?? []).map((o) => String(o.code));
+        picks[dim] = new Set([...set].map((c) => {
+          if (codes.includes(c)) return c;
+          const hits = codes.filter((k) => k.startsWith(c) || c.startsWith(k));
+          return hits.length === 1 ? hits[0] : c;
+        }));
+      }
     }
-  })();
+    applyPickClasses();
+  };
+
+  async function renderPickers() {
+    $pickers.innerHTML = '<p class="hint">Loading filter options…</p>';
+    try {
+      if (!optionsCache[currentLine]) optionsCache[currentLine] = await api(`/editor-options/${currentLine}`);
+      const dims = optionsCache[currentLine];
+      const keys = Object.keys(dims);
+      $pickers.innerHTML = keys.length
+        ? keys.map((k) => `
+            <label>${esc(dims[k].title || k)}</label>
+            <div class="pickgroup" data-dim="${esc(k)}" ${dims[k].single ? 'data-single="1"' : ''}>
+              ${dims[k].options.map((o) => `
+                <button type="button" class="pick" data-code="${esc(o.code)}">${esc(o.title)}</button>`).join('')}
+            </div>`).join('')
+        : '<p class="hint">No pickers for this line — paste a URL above.</p>';
+      applyPickClasses();
+    } catch (err) {
+      $pickers.innerHTML = `<p class="hint">Couldn't load filter options (${esc(err.message)}). You can still paste a URL above.</p>`;
+    }
+  }
+
+  async function selectLine(line, { keepUrl = false } = {}) {
+    currentLine = line;
+    refreshTabs();
+    if (!keepUrl) {
+      picks = {};
+      $url.value = '';
+      refreshOpen();
+    }
+    await renderPickers();
+    if (keepUrl) parseUrlIntoPicks();
+  }
+
+  document.getElementById('lineTabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('.segbtn');
+    if (btn && btn.dataset.line !== currentLine) selectLine(btn.dataset.line);
+  });
+
+  $pickers.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pick');
+    if (!btn) return;
+    const group = btn.closest('.pickgroup');
+    const dim = group.dataset.dim;
+    picks[dim] ??= new Set();
+    if (picks[dim].has(btn.dataset.code)) {
+      picks[dim].delete(btn.dataset.code);
+    } else {
+      if (group.dataset.single) picks[dim].clear();
+      picks[dim].add(btn.dataset.code);
+    }
+    applyPickClasses();
+    syncUrlFromPicks();
+  });
+
+  $url.addEventListener('input', async () => {
+    refreshOpen();
+    const line = lineForUrl($url.value.trim());
+    if (line && line !== currentLine) await selectLine(line, { keepUrl: true });
+    else parseUrlIntoPicks();
+  });
+
+  refreshTabs();
+  refreshOpen();
+  await renderPickers();
+  parseUrlIntoPicks();
 
   document.getElementById('wSave').onclick = async () => {
     const name = document.getElementById('wName').value.trim();
-    const url = document.getElementById('wUrl').value.trim();
-    const params = Object.fromEntries(
-      Object.entries(picks).filter(([, set]) => set.size).map(([k, set]) => [k, [...set].join(',')])
-    );
-    const body = url ? { name, url } : { name, params };
+    const url = $url.value.trim();
     const $err = document.getElementById('wError');
     $err.textContent = '';
+    if (!url) { $err.textContent = 'Pick some filters or paste a search URL first.'; return; }
     try {
       const w = existing
-        ? await api(`/watches/${existing.id}`, { method: 'PUT', body })
-        : await api('/watches', { method: 'POST', body });
+        ? await api(`/watches/${existing.id}`, { method: 'PUT', body: { name, url } })
+        : await api('/watches', { method: 'POST', body: { name, url } });
       location.hash = `#/watch/${w.id}`;
       refreshStatus();
     } catch (err) {

@@ -27,24 +27,43 @@ export function paramsFromUrl(u) {
   return params;
 }
 
+const titleCase = (s) => String(s).toLowerCase().replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+const pretty = {
+  destinations: titleCase,                                   // ALASKA → Alaska
+  dates: (c) => c.replace('-', ' '),                         // Aug-2027 → Aug 2027
+  durations: (c) => `${c.replace('-', '–')} days`,           // 5-8 → 5–8 days
+  ships: titleCase,                                          // ENCORE → Encore
+  embPorts: (c) => `from ${titleCase(c)}`,
+  ports: (c) => `via ${titleCase(c)}`,
+  price: (c) => `max $${c}`,
+  query: (c) => `🔎 ${c}`,
+  stateroomTypes: titleCase,
+};
+
 export function chips(params) {
-  const label = {
-    destinations: '', dates: '', durations: 'days: ', embPorts: 'from: ',
-    ports: 'via: ', ships: '', price: 'max $', query: '🔎 ', stateroomTypes: '',
-  };
   return Object.entries(params || {})
-    .filter(([k]) => label[k] !== undefined)
-    .flatMap(([k, v]) => String(v).split(',').map((x) => (label[k] || '') + x));
+    .filter(([k]) => pretty[k])
+    .flatMap(([k, v]) => String(v).split(',').map((x) => pretty[k](x)));
 }
 
 export function defaultName(params) {
   const bits = [];
-  if (params.destinations) bits.push(params.destinations.split(',').join(' / '));
-  if (params.durations) bits.push(`${params.durations} days`);
-  if (params.dates) bits.push(params.dates.split(',').join(', '));
-  if (params.ships) bits.push(params.ships.split(',').join(', '));
+  if (params.destinations) bits.push(params.destinations.split(',').map(titleCase).join(' / '));
+  if (params.embPorts) bits.push(`from ${params.embPorts.split(',').map(titleCase).join(', ')}`);
+  if (params.dates) bits.push(params.dates.split(',').map((c) => c.replace('-', ' ')).join(', '));
+  if (params.durations) bits.push(`${params.durations.split(',').join(' & ').replaceAll('-', '–')} days`);
+  if (params.ships) bits.push(params.ships.split(',').map(titleCase).join(', '));
   if (params.query) bits.push(`“${params.query}”`);
   return bits.join(' · ') || 'All NCL cruises';
+}
+
+export function searchUrl(params) {
+  const sp = new URLSearchParams();
+  for (const key of SEARCH_PARAM_KEYS) {
+    if (params?.[key]) sp.set(key, params[key]);
+  }
+  return `${BASE}/vacations?${sp}`;
 }
 
 export function itineraryUrl(row) {
@@ -64,10 +83,26 @@ async function search(params, { limit = 20, offset = 0 } = {}) {
   return getJson(`${BASE}/api/v2/vacations/search?${sp}`);
 }
 
-// Filter options for the watch editor (NCL-only feature).
-export async function filterOptions() {
+// Live filter options for the watch editor, straight from NCL's own search.
+export async function editorOptions() {
   const result = await search({}, { limit: 1, offset: 0 });
-  return result.filters;
+  const nice = { destinations: 'Destination', durations: 'Duration (days)', dates: 'Sailing month', embPorts: 'Departure port', ships: 'Ship' };
+  const dims = {};
+  for (const key of ['destinations', 'durations', 'dates', 'embPorts', 'ships']) {
+    const f = result.filters?.[key];
+    if (!f?.options) continue;
+    dims[key] = {
+      title: nice[key] ?? f.title ?? key,
+      options: f.options
+        .filter((o) => o.isAvailable !== false)
+        .map((o) => ({
+          code: o.code,
+          // month options are titled just "July" — append the year from the code
+          title: key === 'dates' ? `${o.title} ${String(o.code).split('-')[1] ?? ''}`.trim() : o.title,
+        })),
+    };
+  }
+  return dims;
 }
 
 // NCL day plans are per sailing (each sailing date has its own packageId).

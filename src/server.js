@@ -10,7 +10,11 @@ const app = express();
 
 app.use(express.json());
 app.use('/api', api);
-app.use(express.static(path.join(root, 'public')));
+// no-cache: assets are served over LAN, and stale app.js after an update is
+// far worse than the trivial cost of revalidating on every load.
+app.use(express.static(path.join(root, 'public'), {
+  setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
+}));
 
 const port = Number(process.env.PORT) || 3000;
 app.listen(port, '0.0.0.0', () => {

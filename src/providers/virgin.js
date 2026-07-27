@@ -24,17 +24,70 @@ export function paramsFromUrl(u) {
   return params;
 }
 
+// Port code → name map harvested from the live voyage-planner payload
+// (2026-07); unknown codes fall back to the code itself.
+const PORT_NAMES = {
+  ACE: 'Lanzarote', AEY: 'Akureyri', AGP: 'Málaga', AJA: 'Ajaccio', ALC: 'Alicante',
+  ALY: 'Alexandria', AMS: 'Amsterdam', ANU: "St. John's", AST: 'Astoria', ATH: 'Athens',
+  AUA: 'Oranjestad', BCN: 'Barcelona', BFT: 'Belfast', BGI: 'Bridgetown', BGO: 'Bergen',
+  BGP: 'Prince Christian Sound', BIL: 'Bilbao', BIM: 'Bimini', BOS: 'Boston',
+  BOY: 'New York City', BXN: 'Bodrum', BZE: 'Belize City', CAD: 'Seville (Cádiz)',
+  CAG: 'Cagliari', CAS: 'Casablanca', CBJ: 'Cabo Rojo', CEQ: 'Cannes', CFU: 'Corfu',
+  CHR: 'Chania', CHS: 'Charleston', CIV: 'Rome', CKI: 'Catalina Island', CMA: 'Costa Maya',
+  CSL: 'Cabo San Lucas', CTA: 'Catania', CTG: 'Cartagena', CZM: 'Cozumel', DBV: 'Dubrovnik',
+  DUB: 'Dublin', EDI: 'Edinburgh', END: 'Endicott Arm', EPM: 'Eastport', ESE: 'Ensenada',
+  EYW: 'Key West', FDF: 'Fort-de-France', FLR: 'Florence/Pisa', FNC: 'Funchal',
+  FPO: 'Freeport', GDT: 'Grand Turk', GEC: 'George Town', GGS: 'Glasgow', GOH: 'Nuuk',
+  HAL: 'Halifax', HAM: 'Hamburg', HBE: 'Hubbard Glacier', HNS: 'Haines', IBZ: 'Ibiza',
+  IOL: 'Stornoway', ISA: 'Ísafjörður', ISP: 'Inside Passage', IST: 'Istanbul',
+  IVG: 'Invergordon', JJU: 'Qaqortoq', JMK: 'Mykonos', JNU: 'Juneau', JTR: 'Santorini',
+  KOP: 'Koper', KRA: 'Kralendijk', KTN: 'Ketchikan', KTR: 'Kotor', KUS: 'Ephesus',
+  KWF: 'Royal Naval Dockyard', KWL: 'Kirkwall', LAP: 'La Paz', LAX: 'Los Angeles',
+  LCG: 'La Coruña', LER: 'Lerwick', LIS: 'Lisbon', LPA: 'Las Palmas', LPL: 'Liverpool',
+  LVN: 'Bordeaux', MDC: 'Marina di Carrara', MIA: 'Miami', MLA: 'Valletta',
+  MRS: 'Marseille', MZT: 'Mazatlán', NAP: 'Naples', NAS: 'Nassau', NPT: 'Newport',
+  OCJ: 'Ocho Rios', ONX: 'Colón', OPO: 'Porto', PAS: 'Puntarenas', PCN: 'Panama Canal',
+  PDL: 'Ponta Delgada', PGO: 'Progreso', PME: 'Portsmouth', PMI: 'Palma de Mallorca',
+  PMO: 'Palermo', POP: 'Puerto Plata', PRQ: 'Puerto Quetzal', PRR: 'Prince Rupert',
+  PSO: 'Icy Strait Point', PTY: 'Panama City', PVR: 'Puerto Vallarta', PWM: 'Portland',
+  QUE: 'Québec City', RAV: 'Ravenna', REY: 'Reykjavik', RHO: 'Rhodes', RSU: 'Roseau',
+  RTB: 'Roatán', SAL: 'Salerno', SAM: 'Samaná', SAN: 'San Diego', SAR: 'Sarandë',
+  SBA: 'Santa Barbara', SCT: 'Tenerife', SEA: 'Seattle', SFO: 'San Francisco',
+  SGY: 'Skagway', SIG: 'Siglufjörður', SIT: 'Sitka', SJB: 'Saint John',
+  SJF: "St. John's NL", SJU: 'San Juan', SKB: 'Basseterre', SLU: 'Castries',
+  SML: 'Portofino', SPE: 'La Spezia', SPU: 'Split', STT: 'St. Thomas', STX: 'St. Croix',
+  SVD: 'Kingstown', SXM: 'Philipsburg', TFJ: 'Tracy Arm Fjord', TLN: 'Toulon',
+  TNG: 'Tangier', TOV: 'Tortola', TRS: 'Venice', VAN: 'Vancouver',
+  VFM: 'Nice', VIC: 'Victoria', VLC: 'Valencia', WIL: 'Willemstad', ZEE: 'Bruges',
+};
+const shortPort = (code) => PORT_NAMES[code] ?? code;
+const listWithMore = (names, max = 3) =>
+  names.length <= max ? names.join(', ') : `${names.slice(0, max).join(', ')} +${names.length - max}`;
+const titleCaseWords = (s) => String(s).toLowerCase().replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
 export function chips(params) {
   const out = [];
-  if (params.selectedRegions) out.push(...params.selectedRegions.split(',').map((r) => r.toLowerCase()));
-  if (params.selectedPorts) out.push(`ports: ${params.selectedPorts.split(',').join(', ')}`);
+  if (params.selectedRegions) out.push(...params.selectedRegions.split(',').map(titleCaseWords));
+  if (params.selectedPorts) out.push(...params.selectedPorts.split(',').map(shortPort));
   if (params.packageCode) out.push(params.packageCode);
   return out.length ? out : ['all voyages'];
 }
 
 export function defaultName(params) {
-  const c = chips(params);
-  return c[0] === 'all voyages' ? 'All Virgin voyages' : `Virgin · ${c.join(' · ')}`;
+  const bits = [];
+  if (params.selectedRegions) bits.push(params.selectedRegions.split(',').map(titleCaseWords).join(', '));
+  if (params.selectedPorts) bits.push(listWithMore(params.selectedPorts.split(',').map(shortPort)));
+  if (params.packageCode) bits.push(params.packageCode);
+  return bits.length ? bits.join(' · ') : 'All Virgin voyages';
+}
+
+export function searchUrl(params) {
+  const sp = new URLSearchParams();
+  for (const key of ['selectedPorts', 'selectedRegions', 'packageCode']) {
+    if (params?.[key]) sp.set(key, params[key]);
+  }
+  sp.set('currencyCode', 'USD');
+  return `${BASE}/book/voyage-planner/find-a-voyage?${sp}`;
 }
 
 export function itineraryUrl() {
@@ -106,6 +159,29 @@ async function fetchDataset() {
 }
 
 const titleCase = (s) => String(s).toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+
+// Editor pickers derived from the live dataset (cached an hour).
+let dsCache = { at: 0, data: null };
+export async function editorOptions() {
+  if (!dsCache.data || Date.now() - dsCache.at > 60 * 60 * 1000) {
+    dsCache = { at: Date.now(), data: await fetchDataset() };
+  }
+  const { sailings, portNames } = dsCache.data;
+  const regions = [...new Set(sailings.map((s) => s.region).filter(Boolean))].sort();
+  const usedPorts = new Set(sailings.flatMap((s) => [...(s.ports ?? []), s.homePort]).filter(Boolean));
+  return {
+    selectedRegions: {
+      title: 'Region',
+      options: regions.map((r) => ({ code: r, title: titleCase(r.replace(/[_-]+/g, ' ')) })),
+    },
+    selectedPorts: {
+      title: 'Visits port',
+      options: [...usedPorts]
+        .map((code) => ({ code, title: portNames.get(code) ?? PORT_NAMES[code] ?? code }))
+        .sort((a, b) => a.title.localeCompare(b.title)),
+    },
+  };
+}
 
 export async function fetchWatch(params, progress = () => {}) {
   progress('Loading Virgin voyage planner…');

@@ -194,6 +194,30 @@ table.sailings { border-collapse: collapse; width: 100%; font-size: .84rem; }
 }
 .chip.dim { opacity: .6; }
 .linechip { font-size: .68rem; vertical-align: middle; }
+
+/* provider monogram badges */
+.lineicon {
+  display: inline-block; min-width: 1.5em; padding: .06em .32em; margin-right: .35em;
+  border-radius: 4px; font-size: .68em; font-weight: 800; letter-spacing: .04em;
+  color: #fff; text-align: center; vertical-align: .1em; line-height: 1.4;
+}
+.li-ncl { background: #1c4370; }
+.li-celebrity { background: #101820; }
+.li-viking { background: #8f2233; }
+.li-virgin { background: #e10a17; }
+
+/* provider tabs + url row in editor */
+.seg { display: flex; flex-wrap: wrap; gap: .4rem; }
+.segbtn {
+  display: inline-flex; align-items: center; gap: .1rem;
+  padding: .4rem .8rem; border-radius: 8px; font-weight: 650; font-size: .88rem;
+  border: 1px solid var(--line); background: var(--surface); color: var(--muted);
+}
+.segbtn.on { border-color: var(--accent); color: var(--ink); background: var(--accent-soft); }
+.url-row { display: flex; gap: .5rem; align-items: center; }
+.url-row input { flex: 1; font-size: .82rem; font-family: Consolas, ui-monospace, monospace; }
+.url-row .btn { white-space: nowrap; }
+.hint-inline { font-weight: 400; color: var(--muted); text-transform: none; }
 @media (max-width: 560px) {
   .day-card { grid-template-columns: 3.4rem 1fr; }
   .day-card img, .day-card .noimg { display: none; }

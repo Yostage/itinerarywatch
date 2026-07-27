@@ -28,10 +28,29 @@ export function paramsFromUrl(u) {
   const params = { section };
   // Itinerary page: /oceans/cruise-destinations/<region>/<slug>/(index|pricing).html
   const i = segs.indexOf('cruise-destinations');
-  if (i !== -1 && segs[i + 2]) params.slug = segs[i + 2];
+  if (i !== -1 && segs[i + 2]) {
+    params.slug = segs[i + 2];
+    params.path = u.pathname; // keeps the exact page URL reconstructable
+  }
   const q = u.searchParams.get('q');
   if (q) params.q = q;
   return params;
+}
+
+export function searchUrl(params) {
+  if (params.path) return BASE + params.path;
+  const section = SECTIONS.includes(params.section) ? params.section : 'oceans';
+  return `${BASE}/${section}/search-cruises/index.html${params.q ? `?q=${encodeURIComponent(params.q)}` : ''}`;
+}
+
+export function editorOptions() {
+  return {
+    section: {
+      title: 'Viking section (pick one; paste a specific cruise page URL to watch just that cruise)',
+      single: true,
+      options: SECTIONS.map((s) => ({ code: s, title: s[0].toUpperCase() + s.slice(1) })),
+    },
+  };
 }
 
 export function chips(params) {

@@ -28,6 +28,7 @@ function watchSummary(w) {
     lineLabel: provider.label,
     params,
     chips: provider.chips(params),
+    url: provider.searchUrl(params),
     active: !!w.active,
     createdAt: w.created_at,
     lastPolledAt: w.last_polled_at,
@@ -287,25 +288,18 @@ api.post('/poll', async (req, res) => {
 
 api.get('/status', (req, res) => res.json(pollStatus()));
 
-let filtersCache = { at: 0, data: null };
-api.get('/ncl/filters', async (req, res) => {
+const editorOptsCache = {};
+api.get('/editor-options/:line', async (req, res) => {
   try {
-    if (!filtersCache.data || Date.now() - filtersCache.at > 60 * 60 * 1000) {
-      filtersCache = { at: Date.now(), data: await nclProvider.filterOptions() };
+    const line = req.params.line;
+    const cached = editorOptsCache[line];
+    if (!cached || Date.now() - cached.at > 60 * 60 * 1000) {
+      const provider = lines.get(line);
+      const dims = provider.editorOptions ? await provider.editorOptions() : {};
+      editorOptsCache[line] = { at: Date.now(), data: dims };
     }
-    const dims = {};
-    for (const key of ['destinations', 'embPorts', 'ports', 'ships', 'durations', 'dates', 'stateroomTypes']) {
-      const f = filtersCache.data?.[key];
-      if (!f?.options) continue;
-      dims[key] = {
-        title: f.title || key,
-        options: f.options
-          .filter((o) => o.isAvailable !== false)
-          .map((o) => ({ code: o.code, title: o.title, count: o.count })),
-      };
-    }
-    res.json(dims);
+    res.json(editorOptsCache[line].data);
   } catch (err) {
-    res.status(502).json({ error: `Could not load NCL filter options: ${err.message}` });
+    res.status(502).json({ error: `Could not load filter options: ${err.message}` });
   }
 });

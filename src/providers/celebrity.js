@@ -26,20 +26,109 @@ export function paramsFromUrl(u) {
   return params;
 }
 
-const prettyToken = (t) => {
-  const [k, v] = t.split(':');
-  const names = { nights: 'nights', ship: 'ship', startDate: '', visiting: '', departurePort: 'from' };
-  const val = (v || '').replaceAll('~', '–').replaceAll(',', ', ');
-  return names[k] !== undefined && names[k] !== '' ? `${names[k]}: ${val}` : val;
+// Ship and destination codes harvested from the live graph API (2026-07).
+const SHIPS = {
+  AT: 'Celebrity Ascent', AX: 'Celebrity Apex', BY: 'Celebrity Beyond',
+  CS: 'Celebrity Constellation', EC: 'Celebrity Eclipse', EG: 'Celebrity Edge',
+  EQ: 'Celebrity Equinox', FL: 'Celebrity Flora', IN: 'Celebrity Infinity',
+  ML: 'Celebrity Millennium', RB: 'Celebrity Boundless', RC: 'Celebrity Compass',
+  RF: 'Celebrity Reflection', RR: 'Celebrity Roamer', RS: 'Celebrity Seeker',
+  RW: 'Celebrity Wanderer', SI: 'Celebrity Silhouette', SL: 'Celebrity Solstice',
+  SM: 'Celebrity Summit', XC: 'Celebrity Xcel',
+};
+const DESTS = {
+  ALCAN: 'Alaska', ATLCO: 'Canada', AUSTL: 'Australia & New Zealand',
+  BAHAM: 'Bahamas', BERMU: 'Bermuda', CARIB: 'Caribbean', EUROP: 'Europe',
+  'FAR.E': 'Asia', GALAP: 'Galapagos', HAWAI: 'Hawaii', ISLAN: 'Repositioning',
+  PACIF: 'Pacific Coastal', SAMER: 'South America', 'T.ATL': 'Transatlantic',
+  'T.PAN': 'Panama Canal', TPACI: 'Transpacific',
+};
+const destName = (c) => {
+  if (DESTS[c]) return DESTS[c];
+  const hit = Object.keys(DESTS).find((k) => k.startsWith(c) || c.startsWith(k));
+  return hit ? DESTS[hit] : c;
 };
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const fmtDateRange = (v) => {
+  const [a, b] = v.split('~');
+  const [ay, am, ad] = (a ?? '').split('-').map(Number);
+  const [by, bm, bd] = (b ?? a ?? '').split('-').map(Number);
+  if (!ay) return v;
+  if (ay === by && am === bm) return `${MONTHS[am - 1]} ${ay}`;
+  if (ay === by) return `${MONTHS[am - 1]} ${ad} – ${MONTHS[bm - 1]} ${bd}, ${ay}`;
+  return `${MONTHS[am - 1]} ${ay} – ${MONTHS[bm - 1]} ${by}`;
+};
+
+const prettyToken = (t) => {
+  const [k, v = ''] = t.split(':');
+  const list = v.split(',').filter(Boolean);
+  switch (k) {
+    case 'nights':
+      return list
+        .map((x) => x.replace(/^gte(\d+)$/, '$1+').replace(/^lte(\d+)$/, '≤$1').replace('~', '–'))
+        .join(' & ') + ' nights';
+    case 'ship':
+      return list.map((c) => SHIPS[c] ?? `ship ${c}`).join(', ');
+    case 'startDate':
+      return fmtDateRange(v);
+    case 'visiting':
+      return list.map(destName).join(', ');
+    case 'departurePort':
+      return 'from ' + list.join(', ');
+    default:
+      return v.replaceAll('~', '–').replaceAll(',', ', ');
+  }
+};
+
+// Display order: where → when → how long → which ship.
+const TOKEN_ORDER = ['visiting', 'departurePort', 'startDate', 'nights', 'ship'];
+const sortTokens = (tokens) => [...tokens].sort((a, b) => {
+  const ia = TOKEN_ORDER.indexOf(a.split(':')[0]);
+  const ib = TOKEN_ORDER.indexOf(b.split(':')[0]);
+  return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+});
+
 export function chips(params) {
-  return (params.filters || '').split('|').filter(Boolean).map(prettyToken);
+  return sortTokens((params.filters || '').split('|').filter(Boolean)).map(prettyToken);
 }
 
 export function defaultName(params) {
   const c = chips(params);
   return c.length ? c.join(' · ') : 'All Celebrity cruises';
+}
+
+export function searchUrl(params) {
+  const sp = new URLSearchParams();
+  if (params.country) sp.set('country', params.country);
+  if (params.filters) sp.set('search', params.filters);
+  return `${BASE}/cruises?${sp}`;
+}
+
+// Static editor pickers built from the harvested code maps. Codes are the
+// exact tokens the `search`/filters string uses.
+export function editorOptions() {
+  const months = [];
+  const now = new Date();
+  for (let i = 0; i < 30; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+    months.push({
+      code: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`,
+      title: `${MONTHS[d.getMonth()]} ${d.getFullYear()}`,
+    });
+  }
+  return {
+    visiting: { title: 'Destination', options: Object.entries(DESTS).map(([code, title]) => ({ code, title })) },
+    startDate: { title: 'Sailing month', options: months },
+    nights: {
+      title: 'Nights',
+      options: [
+        { code: '2~5', title: '2–5' }, { code: '6~8', title: '6–8' },
+        { code: '9~11', title: '9–11' }, { code: 'gte12', title: '12+' },
+      ],
+    },
+    ship: { title: 'Ship', options: Object.entries(SHIPS).map(([code, title]) => ({ code, title })) },
+  };
 }
 
 export function itineraryUrl(row) {
