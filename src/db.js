@@ -93,6 +93,8 @@ for (const ddl of [
   `ALTER TABLE sailings ADD COLUMN days_json TEXT`,
   `ALTER TABLE sailings ADD COLUMN events_json TEXT`,
   `ALTER TABLE sailings ADD COLUMN events_fetched_at TEXT`,
+  `ALTER TABLE watches ADD COLUMN line TEXT NOT NULL DEFAULT 'ncl'`,
+  `ALTER TABLE itineraries ADD COLUMN line TEXT NOT NULL DEFAULT 'ncl'`,
 ]) {
   try { db.exec(ddl); } catch { /* column already exists */ }
 }

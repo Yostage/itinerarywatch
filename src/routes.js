@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { db, now } from './db.js';
-import * as ncl from './ncl.js';
-import { pollWatches, pollInBackground, pollStatus } from './poller.js';
+import * as lines from './providers/index.js';
+import * as nclProvider from './providers/ncl.js';
+import { pollInBackground, pollStatus } from './poller.js';
 
 export const api = Router();
 
@@ -10,6 +11,8 @@ const parseJson = (s, fallback = null) => {
 };
 
 function watchSummary(w) {
+  const provider = lines.get(w.line);
+  const params = parseJson(w.params_json, {});
   const itineraryCount = db
     .prepare(`SELECT COUNT(*) AS n FROM watch_itineraries WHERE watch_id = ?`).get(w.id).n;
   const recentChanges = db
@@ -21,7 +24,10 @@ function watchSummary(w) {
   return {
     id: w.id,
     name: w.name,
-    params: parseJson(w.params_json, {}),
+    line: w.line,
+    lineLabel: provider.label,
+    params,
+    chips: provider.chips(params),
     active: !!w.active,
     createdAt: w.created_at,
     lastPolledAt: w.last_polled_at,
@@ -36,24 +42,19 @@ function watchSummary(w) {
   };
 }
 
-function extractParams(body) {
-  if (body.url) return ncl.paramsFromUrl(String(body.url));
+// → { line, params } from a pasted URL (any supported cruise line) or from
+// the NCL filter pickers.
+function extractWatchSpec(body) {
+  if (body.url) {
+    const { provider, params } = lines.forUrl(String(body.url));
+    return { line: provider.line, params };
+  }
   const params = {};
-  for (const key of ncl.SEARCH_PARAM_KEYS) {
+  for (const key of nclProvider.SEARCH_PARAM_KEYS) {
     const v = body.params?.[key];
     if (v !== undefined && v !== null && String(v).length) params[key] = String(v);
   }
-  return params;
-}
-
-function defaultName(params) {
-  const bits = [];
-  if (params.destinations) bits.push(params.destinations.split(',').join(' / '));
-  if (params.durations) bits.push(`${params.durations} days`);
-  if (params.dates) bits.push(params.dates.split(',').join(', '));
-  if (params.ships) bits.push(params.ships.split(',').join(', '));
-  if (params.query) bits.push(`“${params.query}”`);
-  return bits.join(' · ') || 'All cruises';
+  return { line: 'ncl', params };
 }
 
 // ---- watches ----
@@ -64,19 +65,19 @@ api.get('/watches', (req, res) => {
 });
 
 api.post('/watches', (req, res) => {
-  let params;
+  let spec;
   try {
-    params = extractParams(req.body || {});
+    spec = extractWatchSpec(req.body || {});
   } catch (err) {
     return res.status(400).json({ error: String(err.message) });
   }
-  if (!Object.keys(params).length) {
-    return res.status(400).json({ error: 'No search filters found. Paste an ncl.com/vacations URL with filters, or pick some.' });
+  if (!Object.keys(spec.params).length) {
+    return res.status(400).json({ error: 'No search filters found. Paste a cruise search URL with filters, or pick some.' });
   }
-  const name = (req.body.name || '').trim() || defaultName(params);
+  const name = (req.body.name || '').trim() || lines.get(spec.line).defaultName(spec.params);
   const id = db.prepare(
-    `INSERT INTO watches (name, params_json, created_at) VALUES (?, ?, ?)`
-  ).run(name, JSON.stringify(params), now()).lastInsertRowid;
+    `INSERT INTO watches (name, line, params_json, created_at) VALUES (?, ?, ?, ?)`
+  ).run(name, spec.line, JSON.stringify(spec.params), now()).lastInsertRowid;
   pollInBackground([Number(id)]);
   res.status(201).json(watchSummary(db.prepare(`SELECT * FROM watches WHERE id = ?`).get(id)));
 });
@@ -84,20 +85,24 @@ api.post('/watches', (req, res) => {
 api.put('/watches/:id', (req, res) => {
   const w = db.prepare(`SELECT * FROM watches WHERE id = ?`).get(Number(req.params.id));
   if (!w) return res.status(404).json({ error: 'Watch not found' });
+  let line = w.line;
   let params = parseJson(w.params_json, {});
   if (req.body.url || req.body.params) {
+    let spec;
     try {
-      params = extractParams(req.body);
+      spec = extractWatchSpec(req.body);
     } catch (err) {
       return res.status(400).json({ error: String(err.message) });
     }
-    if (!Object.keys(params).length) return res.status(400).json({ error: 'No search filters found.' });
+    if (!Object.keys(spec.params).length) return res.status(400).json({ error: 'No search filters found.' });
+    line = spec.line;
+    params = spec.params;
   }
   const name = (req.body.name ?? w.name).trim() || w.name;
   const active = req.body.active === undefined ? w.active : (req.body.active ? 1 : 0);
-  const paramsChanged = JSON.stringify(params) !== w.params_json;
-  db.prepare(`UPDATE watches SET name=?, params_json=?, active=? WHERE id=?`)
-    .run(name, JSON.stringify(params), active, w.id);
+  const paramsChanged = JSON.stringify(params) !== w.params_json || line !== w.line;
+  db.prepare(`UPDATE watches SET name=?, line=?, params_json=?, active=? WHERE id=?`)
+    .run(name, line, JSON.stringify(params), active, w.id);
   if (paramsChanged) {
     // Different search → old matches no longer apply; re-seed quietly.
     db.prepare(`DELETE FROM watch_itineraries WHERE watch_id = ?`).run(w.id);
@@ -116,6 +121,7 @@ api.delete('/watches/:id', (req, res) => {
 // ---- results / itineraries / changes ----
 
 function itineraryCard(row) {
+  const provider = lines.get(row.line);
   const raw = parseJson(row.raw_json, {});
   const sailings = db.prepare(
     `SELECT * FROM sailings WHERE itinerary_code = ? ORDER BY sail_start`
@@ -127,14 +133,17 @@ function itineraryCard(row) {
     .map((p) => p.combinedPrice);
   return {
     code: row.code,
+    line: row.line,
+    lineLabel: provider.label,
     title: row.title,
     ship: row.ship_title,
     embPort: row.emb_port,
     disembPort: row.disemb_port,
     ports: parseJson(row.ports_json, []),
     durationDays: row.duration_days,
-    image: ncl.imageUrl(row.image),
-    nclUrl: ncl.itineraryUrl(row.code),
+    durationUnit: row.line === 'celebrity' ? 'night' : 'day',
+    image: row.image,
+    nclUrl: provider.itineraryUrl(row),
     deals: (raw.deals || []).map((d) => d.title),
     firstSeen: row.first_seen,
     lastSeen: row.last_seen,
@@ -187,28 +196,32 @@ api.get('/itineraries/:code', (req, res) => {
   });
 });
 
+// Legacy rows (pre-provider refactor) stored NCL's raw events shape.
+function legacyDisplayDay(d) {
+  const ev = (d.events || [])[0] || {};
+  const stripHtml = (str) => String(str || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return {
+    day: d.day,
+    date: ev.date ?? null,
+    type: ev.eventType ?? null,
+    title: ev.title ?? null,
+    schedule: ev.portInfo?.dailySchedule ?? null,
+    tender: ev.portInfo?.isTender ?? false,
+    overnight: ev.portInfo?.isOverNight ?? false,
+    embark: ev.portInfo?.isEmbarkation ?? false,
+    disembark: ev.portInfo?.isDisembarkation ?? false,
+    description: stripHtml(ev.description),
+    image: ev.images?.[0]?.path ? 'https://www.ncl.com' + ev.images[0].path : null,
+  };
+}
+
 api.get('/sailings/:id', (req, res) => {
   const s = db.prepare(`SELECT * FROM sailings WHERE sailing_id = ?`).get(req.params.id);
   if (!s) return res.status(404).json({ error: 'Sailing not found' });
   const it = db.prepare(`SELECT * FROM itineraries WHERE code = ?`).get(s.itinerary_code);
-  const stripHtml = (str) => String(str || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-  const events = parseJson(s.events_json, []);
-  const days = events.map((d) => {
-    const ev = (d.events || [])[0] || {};
-    return {
-      day: d.day,
-      date: ev.date ?? null,
-      type: ev.eventType ?? null,
-      title: ev.title ?? null,
-      schedule: ev.portInfo?.dailySchedule ?? null,
-      tender: ev.portInfo?.isTender ?? false,
-      overnight: ev.portInfo?.isOverNight ?? false,
-      embark: ev.portInfo?.isEmbarkation ?? false,
-      disembark: ev.portInfo?.isDisembarkation ?? false,
-      description: stripHtml(ev.description),
-      image: ncl.imageUrl(ev.images?.[0]?.path),
-    };
-  });
+  const provider = lines.get(it?.line ?? 'ncl');
+  const stored = parseJson(s.events_json, []);
+  const days = stored.map((d) => (d.events ? legacyDisplayDay(d) : d));
   const changes = db.prepare(
     `SELECT * FROM changes WHERE sailing_id = ? ORDER BY detected_at DESC, id DESC LIMIT 200`
   ).all(s.sailing_id);
@@ -216,8 +229,10 @@ api.get('/sailings/:id', (req, res) => {
     sailingId: s.sailing_id,
     itineraryCode: s.itinerary_code,
     itineraryTitle: it?.title ?? s.itinerary_code,
+    line: it?.line ?? 'ncl',
+    lineLabel: provider.label,
     ship: it?.ship_title ?? null,
-    nclUrl: ncl.itineraryUrl(s.itinerary_code),
+    nclUrl: it ? provider.itineraryUrl(it) : null,
     sailStart: s.sail_start,
     sailEnd: s.sail_end,
     firstSeen: s.first_seen,
@@ -276,10 +291,8 @@ let filtersCache = { at: 0, data: null };
 api.get('/ncl/filters', async (req, res) => {
   try {
     if (!filtersCache.data || Date.now() - filtersCache.at > 60 * 60 * 1000) {
-      const result = await ncl.search({}, { limit: 1, offset: 0 });
-      filtersCache = { at: Date.now(), data: result.filters };
+      filtersCache = { at: Date.now(), data: await nclProvider.filterOptions() };
     }
-    // Trim to what the editor needs: dimension → [{code, title, count}]
     const dims = {};
     for (const key of ['destinations', 'embPorts', 'ports', 'ships', 'durations', 'dates', 'stateroomTypes']) {
       const f = filtersCache.data?.[key];

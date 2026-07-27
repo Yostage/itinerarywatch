@@ -193,6 +193,7 @@ table.sailings { border-collapse: collapse; width: 100%; font-size: .84rem; }
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .chip.dim { opacity: .6; }
+.linechip { font-size: .68rem; vertical-align: middle; }
 @media (max-width: 560px) {
   .day-card { grid-template-columns: 3.4rem 1fr; }
   .day-card img, .day-card .noimg { display: none; }

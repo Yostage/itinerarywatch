@@ -3,14 +3,32 @@ const $app = document.getElementById('app');
 const $pollBtn = document.getElementById('pollBtn');
 const $pollBanner = document.getElementById('pollBanner');
 
-const CATS = [
-  ['INSIDE', 'Inside'],
-  ['OCEANVIEW', 'Ocean'],
-  ['BALCONY', 'Balcony'],
-  ['MINISUITE', 'Club Balc.'],
-  ['HAVEN', 'Haven'],
-  ['STUDIO', 'Studio'],
+// Cabin categories vary by cruise line; column order for known codes, labels
+// come from the data itself (each pricing entry carries its title).
+// Interleaved so each line's own order survives (NCL: INSIDE→STUDIO,
+// Celebrity: INTERIOR→DELUXE; BALCONY is shared).
+const CAT_ORDER = [
+  'INSIDE', 'INTERIOR', 'OCEANVIEW', 'OUTSIDE', 'BALCONY', 'MINISUITE',
+  'CONCIERGE', 'AQUA', 'HAVEN', 'DELUXE', 'STUDIO',
 ];
+const CAT_FALLBACK = {
+  INSIDE: 'Inside', OCEANVIEW: 'Ocean', BALCONY: 'Balcony', MINISUITE: 'Club Balc.',
+  HAVEN: 'Haven', STUDIO: 'Studio', INTERIOR: 'Interior', OUTSIDE: 'Ocean View',
+  CONCIERGE: 'Concierge', AQUA: 'AquaClass', DELUXE: 'Suite',
+};
+function catColumns(sailings) {
+  const seen = new Map(); // code -> label
+  for (const s of sailings) {
+    for (const [code, p] of Object.entries(s.pricing || {})) {
+      if (!seen.has(code)) seen.set(code, p.title || CAT_FALLBACK[code] || code);
+    }
+  }
+  const codes = [...seen.keys()].sort((a, b) => {
+    const ia = CAT_ORDER.indexOf(a), ib = CAT_ORDER.indexOf(b);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+  return codes.map((code) => [code, seen.get(code)]);
+}
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -18,7 +36,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
 const fmtMoney = (n) => n == null ? '—' : '$' + Math.round(n).toLocaleString('en-US');
 const fmtDate = (s) => {
   if (!s) return '—';
-  const d = new Date(s);
+  // Date-only strings would parse as UTC midnight and render a day early.
+  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(s) ? s + 'T00:00:00' : s);
   return isNaN(d) ? s : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 };
 const fmtAgo = (s) => {
@@ -84,7 +103,7 @@ function priceDelta(oldP, newP) {
 }
 
 function describeChange(c) {
-  const catName = (code) => (CATS.find(([k]) => k === code)?.[1]) || code || '';
+  const catName = () => c.new?.title ?? c.old?.title ?? CAT_FALLBACK[c.new?.category] ?? c.new?.category ?? '';
   switch (c.type) {
     case 'NEW_ITINERARY':
       return { cls: 'add', tag: 'New itinerary', html: `${esc(c.new?.title ?? c.itineraryCode)}` };
@@ -178,7 +197,7 @@ async function viewHome() {
       ${watches.map((w) => `
         <div class="card watch-card" onclick="location.hash='#/watch/${w.id}'">
           <h2>${esc(w.name)} ${w.recentChanges ? `<span class="chip badge">${w.recentChanges} new</span>` : ''}</h2>
-          <div class="chips">${paramChips(w.params)}</div>
+          <div class="chips">${paramChips(w)}</div>
           <div class="meta">
             <span>${w.itineraryCount} itinerar${w.itineraryCount === 1 ? 'y' : 'ies'}</span>
             <span>checked ${esc(fmtAgo(w.lastPolledAt))}</span>
@@ -188,28 +207,23 @@ async function viewHome() {
     </div>`;
 }
 
-function paramChips(params) {
-  const label = {
-    destinations: '', dates: '', durations: 'days: ', embPorts: 'from: ',
-    ports: 'via: ', ships: '', price: 'max $', query: '🔎 ', stateroomTypes: '',
-  };
-  return Object.entries(params || {})
-    .filter(([k]) => label[k] !== undefined)
-    .flatMap(([k, v]) => String(v).split(',').map((x) => `<span class="chip neutral">${esc((label[k] || '') + x)}</span>`))
-    .join('');
+function paramChips(w) {
+  const lineChip = w.lineLabel ? `<span class="chip">${esc(w.lineLabel)}</span>` : '';
+  return lineChip + (w.chips || []).map((c) => `<span class="chip neutral">${esc(c)}</span>`).join('');
 }
 
 function sailingsTable(it) {
   const rows = it.sailings.filter((s) => !s.removedAt);
   if (!rows.length) return '<div class="sailings-wrap"><p class="hint" style="padding:.6rem .9rem">No sailings currently bookable.</p></div>';
+  const cols = catColumns(rows);
   return `<div class="sailings-wrap"><table class="sailings">
-    <thead><tr><th>Sails</th>${CATS.map(([, name]) => `<th>${name}</th>`).join('')}</tr></thead>
+    <thead><tr><th>Sails</th>${cols.map(([, name]) => `<th>${esc(name)}</th>`).join('')}</tr></thead>
     <tbody>
       ${rows.map((s) => {
         const isNew = it.firstSeen && s.firstSeen > it.firstSeen;
         return `<tr>
           <td><a href="#/sailing/${esc(s.sailingId)}">${esc(fmtDate(s.sailStart))}</a>${isNew ? ' <span class="new-flag">NEW</span>' : ''}</td>
-          ${CATS.map(([code]) => {
+          ${cols.map(([code]) => {
             const p = s.pricing?.[code];
             if (!p) return '<td>—</td>';
             if (p.status === 'AVAILABLE') return `<td>${fmtMoney(p.combinedPrice)}</td>`;
@@ -230,14 +244,14 @@ function itineraryCard(it, { expandable = true } = {}) {
     <div class="itin-head" ${expandable ? `onclick="toggleSailings('${esc(it.code)}')"` : ''}>
       ${img}
       <div class="itin-body">
-        <span class="ship">${esc(it.ship ?? '')}</span>
+        <span class="ship">${esc(it.ship ?? '')}${it.lineLabel ? ` <span class="chip neutral linechip">${esc(it.lineLabel)}</span>` : ''}</span>
         <h3>${esc(it.title)}</h3>
         <div class="ports">${esc((it.ports || []).join(' · '))}</div>
         <div class="row">
           <span class="price">${it.fromPrice != null ? `<span class="from">from</span> ${fmtMoney(it.fromPrice)}` : ''}</span>
           <span class="count">${it.sailingCount} sailing${it.sailingCount === 1 ? '' : 's'}</span>
           <a href="#/itinerary/${esc(it.code)}" onclick="event.stopPropagation()">History</a>
-          <a href="${esc(it.nclUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">ncl.com ↗</a>
+          <a href="${esc(it.nclUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(it.line === 'celebrity' ? 'celebritycruises.com' : 'ncl.com')} ↗</a>
         </div>
       </div>
     </div>
@@ -259,7 +273,7 @@ async function viewWatch(id) {
       <a class="btn small ghost" href="#/edit/${watch.id}">Edit</a>
       <button class="btn small danger" id="delWatch">Delete</button>
       <div class="sub">
-        <span class="chips">${paramChips(watch.params)}</span>
+        <span class="chips">${paramChips(watch)}</span>
         · ${itineraries.length} itineraries · checked ${esc(fmtAgo(watch.lastPolledAt))}
       </div>
     </div>
@@ -281,9 +295,9 @@ async function viewItinerary(code) {
   $app.innerHTML = `
     <div class="page-head">
       <h1>${esc(it.title)}</h1>
-      <div class="sub">${esc(it.ship ?? '')} · ${it.durationDays} days · sails from ${esc(it.embPort ?? '?')}
+      <div class="sub">${esc(it.ship ?? '')} · ${it.durationDays} ${esc(it.durationUnit ?? 'day')}s · sails from ${esc(it.embPort ?? '?')}
         ${it.watches.length ? '· watched by ' + it.watches.map((w) => `<a href="#/watch/${w.id}">${esc(w.name)}</a>`).join(', ') : ''}
-        · <a href="${esc(it.nclUrl)}" target="_blank" rel="noopener">view on ncl.com ↗</a></div>
+        · <a href="${esc(it.nclUrl)}" target="_blank" rel="noopener">view on ${esc(it.line === 'celebrity' ? 'celebritycruises.com' : 'ncl.com')} ↗</a></div>
     </div>
     ${itineraryCard(it, { expandable: false })}
     <h2 class="section-title">Change history</h2>
@@ -297,7 +311,7 @@ async function viewSailing(id) {
   const s = await api(`/sailings/${encodeURIComponent(id)}`);
   document.title = `${fmtDate(s.sailStart)} · ${s.itineraryTitle} — ItineraryWatch`;
   const changes = s.changes.filter((c) => !c.baseline);
-  const priceChips = CATS.map(([code, name]) => {
+  const priceChips = catColumns([{ pricing: s.pricing }]).map(([code, name]) => {
     const p = s.pricing?.[code];
     if (!p) return '';
     if (p.status === 'AVAILABLE') return `<span class="chip neutral">${esc(name)} ${fmtMoney(p.combinedPrice)}</span>`;
@@ -310,7 +324,7 @@ async function viewSailing(id) {
       <div class="sub">
         <a href="#/itinerary/${esc(s.itineraryCode)}">${esc(s.itineraryTitle)}</a> · ${esc(s.ship ?? '')}
         ${s.removedAt ? ' · <strong>no longer listed</strong>' : ''}
-        · <a href="${esc(s.nclUrl)}" target="_blank" rel="noopener">book on ncl.com ↗</a>
+        · <a href="${esc(s.nclUrl)}" target="_blank" rel="noopener">book on ${esc(s.lineLabel ?? 'the cruise line')} ↗</a>
       </div>
     </div>
     <div class="chips" style="margin-bottom:1rem">${priceChips}</div>
@@ -375,10 +389,10 @@ async function viewEditor(editId = null) {
     <div class="card editor">
       <label>Name (optional)</label>
       <input type="text" id="wName" placeholder="e.g. Alaska next summer" value="${esc(existing?.name ?? '')}">
-      <label>Paste an NCL search link</label>
-      <input type="text" id="wUrl" placeholder="https://www.ncl.com/vacations?destinations=ALASKA&dates=Aug-2027&durations=5-8" inputmode="url">
-      <p class="hint">Filter a search on <a href="https://www.ncl.com/vacations" target="_blank" rel="noopener">ncl.com/vacations ↗</a>, copy the address, paste it here — or build the search below.</p>
-      <div class="or">— or pick filters —</div>
+      <label>Paste a cruise search link (NCL or Celebrity)</label>
+      <input type="text" id="wUrl" placeholder="https://www.ncl.com/vacations?destinations=ALASKA… or https://www.celebritycruises.com/cruises?search=…" inputmode="url">
+      <p class="hint">Filter a search on <a href="https://www.ncl.com/vacations" target="_blank" rel="noopener">ncl.com/vacations ↗</a> or <a href="https://www.celebritycruises.com/cruises" target="_blank" rel="noopener">celebritycruises.com/cruises ↗</a>, copy the address, paste it here.</p>
+      <div class="or">— or pick NCL filters —</div>
       <div id="pickers"><p class="hint">Loading NCL filter options…</p></div>
       <div class="editor-actions">
         <button class="btn" id="wSave">${existing ? 'Save changes' : 'Create watch'}</button>
