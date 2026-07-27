@@ -1,0 +1,16 @@
+{
+  "name": "itinerarywatch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Watch NCL cruise searches: saved searches, sailing/price change history, browsable from your phone.",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

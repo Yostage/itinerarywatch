@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>ItineraryWatch</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9B%B3%EF%B8%8F%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">Itinerary<span>Watch</span></a>
+    <nav>
+      <a href="#/" data-nav="watches">Watches</a>
+      <a href="#/changes" data-nav="changes">Changes</a>
+    </nav>
+    <button id="pollBtn" class="btn small" title="Check NCL for updates now">Poll now</button>
+  </header>
+  <div id="pollBanner" class="poll-banner" hidden></div>
+  <main id="app" class="container"></main>
+  <script src="app.js"></script>
+</body>
+</html>
