@@ -62,6 +62,29 @@ const fmtAgo = (s) => {
   return fmtDate(s);
 };
 
+/* ---------- local state (shortlist, last visit) ---------- */
+const shortlist = {
+  get: () => { try { return JSON.parse(localStorage.getItem('iw-shortlist') ?? '[]'); } catch { return []; } },
+  has: (id) => shortlist.get().includes(id),
+  toggle(id) {
+    const l = this.get();
+    const i = l.indexOf(id);
+    if (i === -1) l.push(id); else l.splice(i, 1);
+    localStorage.setItem('iw-shortlist', JSON.stringify(l));
+  },
+};
+window.togglePin = (id, ev) => {
+  ev?.stopPropagation();
+  shortlist.toggle(id);
+  render();
+};
+const starBtn = (id) =>
+  `<button class="star ${shortlist.has(id) ? 'on' : ''}" title="${shortlist.has(id) ? 'Remove from shortlist' : 'Add to shortlist'}"
+     onclick="togglePin('${esc(id)}', event)">${shortlist.has(id) ? '★' : '☆'}</button>`;
+
+const getLastVisit = () => localStorage.getItem('iw-lastVisit');
+const markVisited = () => localStorage.setItem('iw-lastVisit', new Date().toISOString());
+
 async function api(path, opts = {}) {
   const res = await fetch('/api' + path, {
     headers: { 'Content-Type': 'application/json' },
@@ -107,6 +130,152 @@ $pollBtn.addEventListener('click', async () => {
   refreshStatus();
 });
 
+/* ---------- price history chart ---------- */
+// Series per cabin category, reconstructed from baseline + change rows +
+// poll snapshots + current state. Prices are step functions: a value holds
+// until the next event, so the chart draws step-after lines.
+function buildPriceSeries(s) {
+  const perCat = {};
+  const push = (cat, t, v) => {
+    const ts = +new Date(t);
+    if (!Number.isFinite(ts)) return;
+    (perCat[cat] ??= []).push({ t: ts, v });
+  };
+  const chrono = [...s.changes].reverse();
+  const baseline = chrono.find((c) => c.type === 'NEW_SAILING');
+  if (baseline?.new?.pricing) {
+    for (const [cat, p] of Object.entries(baseline.new.pricing)) {
+      push(cat, baseline.detectedAt, p.status === 'AVAILABLE' ? p.combinedPrice : null);
+    }
+  }
+  for (const c of chrono) {
+    if ((c.type === 'PRICE_CHANGED' || c.type === 'AVAILABILITY_CHANGED') && c.new?.category) {
+      push(c.new.category, c.detectedAt, c.new.status === 'AVAILABLE' ? c.new.combinedPrice : null);
+    }
+  }
+  for (const snap of s.snapshots ?? []) {
+    for (const [cat, p] of Object.entries(snap.pricing ?? {})) {
+      push(cat, snap.at, p.status === 'AVAILABLE' ? p.combinedPrice : null);
+    }
+  }
+  for (const [cat, p] of Object.entries(s.pricing ?? {})) {
+    push(cat, Date.now(), p.status === 'AVAILABLE' ? p.combinedPrice : null);
+  }
+  for (const cat of Object.keys(perCat)) {
+    perCat[cat].sort((a, b) => a.t - b.t);
+    if (!perCat[cat].some((pt) => pt.v != null)) delete perCat[cat];
+  }
+  return perCat;
+}
+
+function renderPriceChart(s) {
+  const perCat = buildPriceSeries(s);
+  const cats = catColumns([{ pricing: s.pricing }]).filter(([code]) => perCat[code]);
+  for (const code of Object.keys(perCat)) {
+    if (!cats.some(([c]) => c === code)) cats.push([code, perCat[code].title ?? code]);
+  }
+  if (!cats.length) return '';
+  const W = 660, H = 220, M = { t: 12, r: 92, b: 24, l: 46 };
+  const allPts = cats.flatMap(([code]) => perCat[code]);
+  const t0 = Math.min(...allPts.map((p) => p.t));
+  const t1 = Math.max(...allPts.map((p) => p.t));
+  const vals = allPts.map((p) => p.v).filter((v) => v != null);
+  let v0 = Math.min(...vals), v1 = Math.max(...vals);
+  if (v0 === v1) { v0 -= 100; v1 += 100; }
+  const pad = (v1 - v0) * 0.08;
+  v0 -= pad; v1 += pad;
+  const x = (t) => M.l + (t1 === t0 ? 0.5 : (t - t0) / (t1 - t0)) * (W - M.l - M.r);
+  const y = (v) => M.t + (1 - (v - v0) / (v1 - v0)) * (H - M.t - M.b);
+
+  const yTicks = [];
+  for (let i = 0; i <= 3; i++) yTicks.push(v0 + ((v1 - v0) * i) / 3);
+  const xTicks = [t0, (t0 + t1) / 2, t1];
+  const fmtTick = (t) => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+  const paths = cats.map(([code], i) => {
+    const slot = (i % 6) + 1;
+    let d = '';
+    let prev = null;
+    for (const pt of perCat[code]) {
+      if (pt.v == null) { prev = null; continue; }
+      const px = x(pt.t).toFixed(1), py = y(pt.v).toFixed(1);
+      if (prev == null) d += `M${px},${py}`;
+      else d += `H${px}V${py}`; // step-after
+      prev = pt;
+    }
+    return d ? `<path d="${d}" fill="none" stroke="var(--viz-${slot})" stroke-width="2" stroke-linejoin="round"/>` : '';
+  }).join('');
+
+  // direct end labels, collision-nudged (relief for light-mode contrast WARN)
+  const ends = cats.map(([code, name], i) => {
+    const lastReal = [...perCat[code]].reverse().find((p) => p.v != null);
+    return lastReal ? { name: CAT_FALLBACK[code] ?? name, slot: (i % 6) + 1, v: lastReal.v, y: y(lastReal.v) } : null;
+  }).filter(Boolean).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ends.length; i++) {
+    if (ends[i].y - ends[i - 1].y < 13) ends[i].y = ends[i - 1].y + 13;
+  }
+  const endLabels = ends.map((e) =>
+    `<text x="${W - M.r + 6}" y="${e.y + 3.5}" font-size="10" fill="var(--viz-${e.slot})" font-weight="600">${esc(e.name)} ${fmtMoney(e.v)}</text>`
+  ).join('');
+
+  const legend = cats.length >= 2
+    ? `<div class="chart-legend">${cats.map(([, name], i) =>
+        `<span><span class="dot" style="background:var(--viz-${(i % 6) + 1})"></span>${esc(name)}</span>`).join('')}</div>`
+    : '';
+
+  const dataAttr = esc(JSON.stringify({
+    cats: cats.map(([code, name], i) => ({ code, name, slot: (i % 6) + 1 })),
+    perCat, t0, t1, v0, v1, W, H, M,
+  }));
+
+  return `<div class="card chart-card" id="priceChart" data-chart="${dataAttr}">
+    <h3 style="margin:.2rem 0 .5rem;font-size:.95rem">Price history <span class="hint">(per person, builds with each poll)</span></h3>
+    ${legend}
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+      ${yTicks.map((v) => `<line x1="${M.l}" x2="${W - M.r}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="var(--viz-grid)" stroke-width="1"/>
+        <text x="${M.l - 6}" y="${y(v) + 3.5}" font-size="10" text-anchor="end" fill="var(--muted)">${fmtMoney(v)}</text>`).join('')}
+      ${xTicks.map((t) => `<text x="${x(t).toFixed(1)}" y="${H - 6}" font-size="10" text-anchor="middle" fill="var(--muted)">${esc(fmtTick(t))}</text>`).join('')}
+      <line x1="${M.l}" x2="${W - M.r}" y1="${H - M.b}" y2="${H - M.b}" stroke="var(--viz-axis)" stroke-width="1"/>
+      ${paths}
+      ${endLabels}
+      <line id="chartCross" y1="${M.t}" y2="${H - M.b}" stroke="var(--viz-axis)" stroke-width="1" visibility="hidden"/>
+    </svg>
+    <div class="chart-tip" id="chartTip" hidden></div>
+  </div>`;
+}
+
+// hover: crosshair + tooltip of each series' value at that time
+function wireChartHover() {
+  const card = document.getElementById('priceChart');
+  if (!card) return;
+  const data = JSON.parse(card.dataset.chart);
+  const svg = card.querySelector('svg');
+  const cross = card.querySelector('#chartCross');
+  const tip = card.querySelector('#chartTip');
+  const { t0, t1, W, M } = data;
+  svg.addEventListener('mousemove', (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const fx = ((ev.clientX - rect.left) / rect.width) * W;
+    if (fx < M.l || fx > W - M.r) { cross.setAttribute('visibility', 'hidden'); tip.hidden = true; return; }
+    const t = t0 + ((fx - M.l) / (W - M.l - M.r)) * (t1 - t0);
+    cross.setAttribute('x1', fx); cross.setAttribute('x2', fx);
+    cross.setAttribute('visibility', 'visible');
+    const rows = data.cats.map((c) => {
+      const pts = data.perCat[c.code];
+      let cur = null;
+      for (const p of pts) { if (p.t <= t) cur = p; else break; }
+      return `<div><span class="dot" style="background:var(--viz-${c.slot});display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px"></span><span class="cat">${esc(c.name)}</span> ${cur && cur.v != null ? fmtMoney(cur.v) : '—'}</div>`;
+    }).join('');
+    tip.innerHTML = `<div class="cat">${new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>${rows}`;
+    tip.hidden = false;
+    const cardRect = card.getBoundingClientRect();
+    const left = ev.clientX - cardRect.left + 14;
+    tip.style.left = Math.min(left, cardRect.width - tip.offsetWidth - 8) + 'px';
+    tip.style.top = (ev.clientY - cardRect.top + 10) + 'px';
+  });
+  svg.addEventListener('mouseleave', () => { cross.setAttribute('visibility', 'hidden'); tip.hidden = true; });
+}
+
 /* ---------- change descriptions ---------- */
 function priceDelta(oldP, newP) {
   if (oldP == null || newP == null) return '';
@@ -144,30 +313,39 @@ function describeChange(c) {
       };
     case 'DAY_CHANGED': {
       const when = c.sailStart ? ` · sailing ${fmtDate(c.sailStart)}` : '';
+      const ddCard = (d) => {
+        if (!d) return '';
+        const bits = [d.title ?? d.type];
+        if (d.schedule) bits.push(d.schedule);
+        if (d.tender) bits.push('tender');
+        if (d.overnight) bits.push('overnight');
+        return esc(bits.join(' · '));
+      };
       if (!c.old) {
-        return { cls: 'add', tag: 'Day added', html: `Day ${c.new?.day}: ${esc(c.new?.title ?? '?')}${esc(when)}` };
+        return { cls: 'add', tag: 'Day added', html: `<span class="daydiff">Day ${c.new?.day} <span class="dd new">${ddCard(c.new)}</span></span>${esc(when)}` };
       }
       if (!c.new) {
-        return { cls: 'del', tag: 'Day removed', html: `Day ${c.old?.day} (was ${esc(c.old?.title ?? '?')})${esc(when)}` };
+        return { cls: 'del', tag: 'Day removed', html: `<span class="daydiff">Day ${c.old?.day} <span class="dd old">${ddCard(c.old)}</span></span>${esc(when)}` };
       }
-      const bits = [];
-      if (c.old.title !== c.new.title || c.old.type !== c.new.type) {
-        bits.push(`${esc(c.old.title ?? c.old.type)} <span class="arrow">→</span> ${esc(c.new.title ?? c.new.type)}`);
-      }
-      if ((c.old.schedule ?? null) !== (c.new.schedule ?? null)) {
-        bits.push(`hours ${esc(c.old.schedule || '—')} <span class="arrow">→</span> ${esc(c.new.schedule || '—')}`);
-      }
-      if (c.old.tender !== c.new.tender) bits.push(c.new.tender ? 'now a tender port' : 'no longer a tender port');
-      if (c.old.overnight !== c.new.overnight) bits.push(c.new.overnight ? 'now an overnight stay' : 'no longer overnight');
       return {
         cls: 'mod', tag: 'Day changed',
-        html: `Day ${c.new.day}${c.old.title === c.new.title ? ` (${esc(c.new.title)})` : ''}: ${bits.join(' · ')}${esc(when)}`,
+        html: `<span class="daydiff">Day ${c.new.day} <span class="dd old">${ddCard(c.old)}</span><span class="arrow">→</span><span class="dd new">${ddCard(c.new)}</span></span>${esc(when)}`,
       };
     }
     case 'ITINERARY_CHANGED': {
       const bits = Object.keys(c.new || {}).map((f) => {
+        if (f === 'ports' && Array.isArray(c.old?.ports) && Array.isArray(c.new?.ports)) {
+          // visual route diff: dropped ports struck out, added ports green
+          const oldSet = new Set(c.old.ports);
+          const newSet = new Set(c.new.ports);
+          const route = [
+            ...c.new.ports.map((p) => oldSet.has(p) ? esc(p) : `<span class="route-add">${esc(p)}</span>`),
+            ...c.old.ports.filter((p) => !newSet.has(p)).map((p) => `<span class="route-del">${esc(p)}</span>`),
+          ];
+          return `route: ${route.join(' · ')}`;
+        }
         const show = (v) => Array.isArray(v) ? v.join(', ') : String(v ?? '—');
-        return `${esc(f)}: ${esc(show(c.old?.[f]))} <span class="arrow">→</span> ${esc(show(c.new?.[f]))}`;
+        return `${esc(f)}: <span class="dd old">${esc(show(c.old?.[f]))}</span> <span class="arrow">→</span> <span class="dd new">${esc(show(c.new?.[f]))}</span>`;
       });
       return { cls: 'mod', tag: 'Itinerary changed', html: bits.join('<br>') };
     }
@@ -192,7 +370,8 @@ function changeRow(c, { showItinerary = true } = {}) {
 
 /* ---------- views ---------- */
 async function viewHome() {
-  const watches = await api('/watches');
+  const lv = getLastVisit();
+  const watches = await api('/watches' + (lv ? `?since=${encodeURIComponent(lv)}` : ''));
   document.title = 'ItineraryWatch';
   if (!watches.length) {
     $app.innerHTML = `
@@ -213,6 +392,11 @@ async function viewHome() {
         <div class="card watch-card" onclick="location.hash='#/watch/${w.id}'">
           <h2>${esc(w.name)} ${w.recentChanges ? `<span class="chip badge">${w.recentChanges} new</span>` : ''}</h2>
           <div class="chips">${paramChips(w)}</div>
+          <div class="meta">
+            ${w.stats?.fromPrice != null ? `<span class="price"><span class="from">from</span> ${fmtMoney(w.stats.fromPrice)}</span>` : ''}
+            ${w.stats?.nextSail ? `<span>next sails ${esc(fmtDate(w.stats.nextSail))}</span>` : ''}
+            ${w.stats?.bestDrop ? `<span class="delta"><span class="down">▼ ${fmtMoney(w.stats.bestDrop)}</span> this week</span>` : ''}
+          </div>
           <div class="meta">
             <span>${w.itineraryCount} itinerar${w.itineraryCount === 1 ? 'y' : 'ies'}</span>
             <span>checked ${esc(fmtAgo(w.lastPolledAt))}</span>
@@ -235,9 +419,10 @@ function sailingsTable(it) {
     <thead><tr><th>Sails</th>${cols.map(([, name]) => `<th>${esc(name)}</th>`).join('')}</tr></thead>
     <tbody>
       ${rows.map((s) => {
-        const isNew = it.firstSeen && s.firstSeen > it.firstSeen;
+        const lv = getLastVisit();
+        const isNew = lv ? s.firstSeen > lv : (it.firstSeen && s.firstSeen > it.firstSeen);
         return `<tr>
-          <td><a href="#/sailing/${esc(s.sailingId)}">${esc(fmtDate(s.sailStart))}</a>${isNew ? ' <span class="new-flag">NEW</span>' : ''}</td>
+          <td>${starBtn(s.sailingId)}<a href="#/sailing/${esc(s.sailingId)}">${esc(fmtDate(s.sailStart))}</a>${isNew ? ' <span class="new-flag">NEW</span>' : ''}</td>
           ${cols.map(([code]) => {
             const p = s.pricing?.[code];
             if (!p) return '<td>—</td>';
@@ -285,6 +470,47 @@ window.toggleSailings = (code) => {
 async function viewWatch(id) {
   const { watch, itineraries } = await api(`/watches/${id}/results`);
   document.title = `${watch.name} — ItineraryWatch`;
+
+  const state = { sort: 'price', months: new Set(), maxPrice: null, panel: false };
+  const allMonths = [...new Set(itineraries.flatMap((it) =>
+    it.sailings.filter((s) => !s.removedAt && s.sailStart).map((s) => String(s.sailStart).slice(0, 7))))].sort();
+  const monthLabel = (ym) => fmtDate(ym + '-01').replace(/^(\w+) \d+, /, '$1 ');
+
+  const minAvail = (s) => {
+    const prices = Object.values(s.pricing || {})
+      .filter((p) => p.status === 'AVAILABLE' && p.combinedPrice != null)
+      .map((p) => p.combinedPrice);
+    return prices.length ? Math.min(...prices) : null;
+  };
+  const applyFilters = () => itineraries.map((it) => {
+    const sailings = it.sailings.filter((s) => {
+      if (s.removedAt) return true; // removed rows stay visible (struck through)
+      if (state.months.size && !state.months.has(String(s.sailStart ?? '').slice(0, 7))) return false;
+      if (state.maxPrice != null) {
+        const m = minAvail(s);
+        if (m == null || m > state.maxPrice) return false;
+      }
+      return true;
+    });
+    const active = sailings.filter((s) => !s.removedAt);
+    const prices = active.map(minAvail).filter((v) => v != null);
+    return { ...it, sailings, sailingCount: active.length, fromPrice: prices.length ? Math.min(...prices) : null };
+  }).filter((it) => it.sailingCount > 0 || (!state.months.size && state.maxPrice == null));
+
+  const sorters = {
+    price: (a, b) => (a.fromPrice ?? 1e9) - (b.fromPrice ?? 1e9),
+    duration: (a, b) => (a.durationDays ?? 0) - (b.durationDays ?? 0),
+    date: (a, b) => String(a.sailings[0]?.sailStart ?? '9').localeCompare(String(b.sailings[0]?.sailStart ?? '9')),
+    title: (a, b) => String(a.title).localeCompare(String(b.title)),
+  };
+
+  const renderList = () => {
+    const list = applyFilters().sort(sorters[state.sort] ?? sorters.price);
+    document.getElementById('itinList').innerHTML = list.length
+      ? list.map((it) => itineraryCard(it)).join('')
+      : `<div class="empty"><p>${watch.lastPolledAt ? 'Nothing matches the current filters.' : '⏳ First check is running — results will appear shortly.'}</p></div>`;
+  };
+
   $app.innerHTML = `
     <div class="page-head">
       <h1>${esc(watch.name)}</h1>
@@ -296,10 +522,45 @@ async function viewWatch(id) {
         · ${itineraries.length} itineraries · checked ${esc(fmtAgo(watch.lastPolledAt))}
       </div>
     </div>
-    ${itineraries.length
-      ? `<div class="itin-list">${itineraries.map((it) => itineraryCard(it)).join('')}</div>`
-      : `<div class="empty"><p>${watch.lastPolledAt ? 'No itineraries match this search right now.' : '⏳ First check is running — results will appear shortly.'}</p></div>`}
+    <div class="toolbar">
+      <select id="sortSel" title="Sort itineraries">
+        <option value="price">Cheapest first</option>
+        <option value="duration">Shortest first</option>
+        <option value="date">Earliest sailing</option>
+        <option value="title">A → Z</option>
+      </select>
+      <button class="btn small ghost" id="filterBtn">Filters</button>
+      <div class="card filter-panel" id="filterPanel" hidden>
+        <label>Sailing month</label>
+        <div class="pickgroup" id="monthPicks">
+          ${allMonths.map((m) => `<button type="button" class="pick" data-m="${esc(m)}">${esc(monthLabel(m))}</button>`).join('')}
+        </div>
+        <label>Max price (cheapest available cabin)</label>
+        <input type="number" id="maxPrice" placeholder="e.g. 2500" min="0" step="100" style="max-width:10rem">
+      </div>
+    </div>
+    <div class="itin-list" id="itinList"></div>
   `;
+  renderList();
+
+  document.getElementById('sortSel').onchange = (e) => { state.sort = e.target.value; renderList(); };
+  document.getElementById('filterBtn').onclick = () => {
+    state.panel = !state.panel;
+    document.getElementById('filterPanel').hidden = !state.panel;
+    document.getElementById('filterBtn').classList.toggle('ghost', !state.panel);
+  };
+  document.getElementById('monthPicks').addEventListener('click', (e) => {
+    const btn = e.target.closest('.pick');
+    if (!btn) return;
+    const m = btn.dataset.m;
+    if (state.months.has(m)) { state.months.delete(m); btn.classList.remove('on'); }
+    else { state.months.add(m); btn.classList.add('on'); }
+    renderList();
+  });
+  document.getElementById('maxPrice').oninput = (e) => {
+    state.maxPrice = e.target.value ? Number(e.target.value) : null;
+    renderList();
+  };
   document.getElementById('pollWatch').onclick = async () => {
     try { await api('/poll', { method: 'POST', body: { watchId: watch.id } }); } catch { /* already running */ }
     refreshStatus();
@@ -343,7 +604,7 @@ async function viewSailing(id) {
   }).join('');
   $app.innerHTML = `
     <div class="page-head">
-      <h1>${esc(fmtDate(s.sailStart))} – ${esc(fmtDate(s.sailEnd))}</h1>
+      <h1>${starBtn(s.sailingId)} ${esc(fmtDate(s.sailStart))} – ${esc(fmtDate(s.sailEnd))}</h1>
       <div class="sub">
         <a href="#/itinerary/${esc(s.itineraryCode)}">${esc(s.itineraryTitle)}</a> · ${esc(s.ship ?? '')}
         ${s.removedAt ? ' · <strong>no longer listed</strong>' : ''}
@@ -351,6 +612,7 @@ async function viewSailing(id) {
       </div>
     </div>
     <div class="chips" style="margin-bottom:1rem">${priceChips}</div>
+    ${renderPriceChart(s)}
     ${s.days.length ? `
       <div class="days">
         ${s.days.map((d) => `
@@ -381,19 +643,172 @@ async function viewSailing(id) {
       ? `<div class="changes timeline">${changes.map((c) => changeRow(c, { showItinerary: false })).join('')}</div>`
       : `<p class="hint">No changes recorded for this sailing yet. Day mutations, price moves, and availability flips will appear here.</p>`}
   `;
+  wireChartHover();
 }
 
 async function viewChanges() {
   const changes = await api('/changes?limit=200');
   document.title = 'Changes — ItineraryWatch';
+  const lv = getLastVisit();
+  const fresh = lv ? changes.filter((c) => c.detectedAt > lv) : [];
+  const seen = lv ? changes.filter((c) => c.detectedAt <= lv) : changes;
   $app.innerHTML = `
     <div class="page-head"><h1>Changes</h1>
       <div class="sub">Everything that changed on watched searches, newest first. Baseline data from a watch's first check is not shown.</div>
     </div>
     ${changes.length
-      ? `<div class="changes">${changes.map((c) => changeRow(c)).join('')}</div>`
+      ? `<div class="changes">
+          ${fresh.map((c) => changeRow(c).replace('class="change"', 'class="change fresh"')).join('')}
+          ${fresh.length && seen.length ? '<div class="seen-divider">— seen before your last visit —</div>' : ''}
+          ${seen.map((c) => changeRow(c)).join('')}
+        </div>`
       : '<div class="empty"><p>No changes detected yet. After the next polls, new sailings, price moves, and itinerary edits show up here.</p></div>'}
   `;
+  markVisited(); // viewing the feed marks everything as seen
+}
+
+/* ---------- shortlist / compare ---------- */
+let comparePerNight = false; // toggle: total vs per-night pricing
+
+async function viewShortlist() {
+  document.title = 'Shortlist — ItineraryWatch';
+  const ids = shortlist.get();
+  if (!ids.length) {
+    $app.innerHTML = `<div class="empty"><div class="big">☆</div>
+      <p>Nothing shortlisted yet. Tap the star next to any sailing date to pin it here and compare across cruise lines.</p></div>`;
+    return;
+  }
+  const sailings = (await Promise.all(ids.map((id) => api(`/sailings/${encodeURIComponent(id)}`).catch(() => null))))
+    .filter(Boolean);
+  const nights = (s) => {
+    const n = Math.round((new Date(s.sailEnd) - new Date(s.sailStart)) / 86400000);
+    return n > 0 ? n : null;
+  };
+  const price = (s, v) => {
+    if (v == null) return '—';
+    const n = nights(s);
+    return comparePerNight && n ? `${fmtMoney(v / n)}<span class="hint">/nt</span>` : fmtMoney(v);
+  };
+  const minAvail = (s) => {
+    const prices = Object.values(s.pricing || {})
+      .filter((p) => p.status === 'AVAILABLE' && p.combinedPrice != null).map((p) => p.combinedPrice);
+    return prices.length ? Math.min(...prices) : null;
+  };
+  const catRows = catColumns(sailings.map((s) => ({ pricing: s.pricing })));
+  const bestFrom = Math.min(...sailings.map((s) => {
+    const m = minAvail(s);
+    const n = nights(s);
+    return m == null ? Infinity : (comparePerNight && n ? m / n : m);
+  }));
+  const row = (label, cell) => `<tr><td class="rowhead">${esc(label)}</td>${sailings.map(cell).join('')}</tr>`;
+
+  $app.innerHTML = `
+    <div class="page-head">
+      <h1>Shortlist</h1>
+      <div class="seg">
+        <button class="segbtn ${comparePerNight ? '' : 'on'}" id="totBtn">Total</button>
+        <button class="segbtn ${comparePerNight ? 'on' : ''}" id="pnBtn">Per night</button>
+      </div>
+      <div class="sub">Side-by-side across cruise lines. Prices are per person; “per night” divides by voyage length for a fair cross-line comparison.</div>
+    </div>
+    <div class="card compare-wrap"><table class="compare">
+      <thead><tr><th></th>${sailings.map((s) => `
+        <th>${starBtn(s.sailingId)} <a href="#/sailing/${esc(s.sailingId)}">${esc(fmtDate(s.sailStart))}</a><br>
+          <span class="hint">${lineIcon(s.line)}${esc(s.itineraryTitle)}</span></th>`).join('')}
+      </tr></thead>
+      <tbody>
+        ${row('Ship', (s) => `<td>${esc(s.ship ?? '—')}</td>`)}
+        ${row('Dates', (s) => `<td>${esc(fmtDate(s.sailStart))} – ${esc(fmtDate(s.sailEnd))}</td>`)}
+        ${row('Nights', (s) => `<td>${nights(s) ?? '—'}</td>`)}
+        ${row('Route', (s) => `<td>${s.days?.length ? esc(s.days.filter((d) => d.type === 'PORT').length + ' ports') : '—'}</td>`)}
+        ${row('From', (s) => {
+          const m = minAvail(s);
+          const n = nights(s);
+          const norm = m == null ? null : (comparePerNight && n ? m / n : m);
+          return `<td class="${norm != null && norm === bestFrom ? 'best' : ''}">${price(s, m)}</td>`;
+        })}
+        ${catRows.map(([code, label]) => row(label, (s) => {
+          const p = s.pricing?.[code];
+          if (!p) return '<td>—</td>';
+          if (p.status === 'AVAILABLE') return `<td>${p.combinedPrice != null ? price(s, p.combinedPrice) : '✓'}</td>`;
+          return `<td class="soldout">${esc(p.statusText || 'Sold out')}</td>`;
+        })).join('')}
+      </tbody>
+    </table></div>
+  `;
+  document.getElementById('totBtn').onclick = () => { comparePerNight = false; render(); };
+  document.getElementById('pnBtn').onclick = () => { comparePerNight = true; render(); };
+}
+
+/* ---------- calendar ---------- */
+let calMonth = null; // 'YYYY-MM' currently shown
+
+async function viewCalendar() {
+  document.title = 'Calendar — ItineraryWatch';
+  const watches = await api('/watches');
+  const results = await Promise.all(watches.map((w) => api(`/watches/${w.id}/results`).catch(() => null)));
+  const sailings = [];
+  for (const r of results.filter(Boolean)) {
+    for (const it of r.itineraries) {
+      for (const s of it.sailings) {
+        if (s.removedAt || !s.sailStart) continue;
+        const prices = Object.values(s.pricing || {})
+          .filter((p) => p.status === 'AVAILABLE' && p.combinedPrice != null).map((p) => p.combinedPrice);
+        sailings.push({
+          sailingId: s.sailingId,
+          date: String(s.sailStart).slice(0, 10),
+          title: it.title,
+          line: it.line,
+          from: prices.length ? Math.min(...prices) : null,
+        });
+      }
+    }
+  }
+  const byDate = new Map();
+  for (const s of sailings) {
+    if (!byDate.has(s.date)) byDate.set(s.date, []);
+    byDate.get(s.date).push(s);
+  }
+  const months = [...new Set(sailings.map((s) => s.date.slice(0, 7)))].sort();
+  if (!months.length) {
+    $app.innerHTML = '<div class="empty"><p>No upcoming sailings on your watches yet.</p></div>';
+    return;
+  }
+  const thisMonth = new Date().toISOString().slice(0, 7);
+  if (!calMonth || !months.includes(calMonth)) calMonth = months.find((m) => m >= thisMonth) ?? months[0];
+  const idx = months.indexOf(calMonth);
+  const [Y, M] = calMonth.split('-').map(Number);
+  const firstDow = new Date(Y, M - 1, 1).getDay();
+  const daysIn = new Date(Y, M, 0).getDate();
+  const today = new Date().toISOString().slice(0, 10);
+
+  const cells = [];
+  for (let i = 0; i < firstDow; i++) cells.push('<div class="cal-cell out"></div>');
+  for (let d = 1; d <= daysIn; d++) {
+    const date = `${calMonth}-${String(d).padStart(2, '0')}`;
+    const chips = (byDate.get(date) ?? []).map((s) =>
+      `<a class="cal-chip l-${esc(s.line)}" href="#/sailing/${esc(s.sailingId)}" title="${esc(s.title)}">
+        ${s.from != null ? fmtMoney(s.from) + ' ' : ''}${esc(s.title)}</a>`).join('');
+    cells.push(`<div class="cal-cell ${date === today ? 'today' : ''}"><span class="d">${d}</span>${chips}</div>`);
+  }
+  const monthName = new Date(Y, M - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+
+  $app.innerHTML = `
+    <div class="page-head"><h1>Calendar</h1>
+      <div class="sub">Every watched sailing, across all cruise lines. Tap a sailing for its day-by-day plan.</div>
+    </div>
+    <div class="cal-head">
+      <button class="btn small ghost" id="calPrev" ${idx <= 0 ? 'disabled' : ''}>← ${idx > 0 ? esc(months[idx - 1]) : ''}</button>
+      <h2>${esc(monthName)}</h2>
+      <button class="btn small ghost" id="calNext" ${idx >= months.length - 1 ? 'disabled' : ''}>${idx < months.length - 1 ? esc(months[idx + 1]) : ''} →</button>
+    </div>
+    <div class="cal-grid">
+      ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
+      ${cells.join('')}
+    </div>
+  `;
+  document.getElementById('calPrev').onclick = () => { calMonth = months[idx - 1]; render(); };
+  document.getElementById('calNext').onclick = () => { calMonth = months[idx + 1]; render(); };
 }
 
 /* ---------- watch editor ---------- */
@@ -646,8 +1061,11 @@ async function viewEditor(editId = null) {
 async function render() {
   const hash = location.hash || '#/';
   const [, route, arg] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [];
-  document.querySelector('[data-nav="watches"]').classList.toggle('active', route !== 'changes');
-  document.querySelector('[data-nav="changes"]').classList.toggle('active', route === 'changes');
+  const navRoutes = ['calendar', 'shortlist', 'changes'];
+  document.querySelector('[data-nav="watches"]').classList.toggle('active', !navRoutes.includes(route));
+  for (const r of navRoutes) {
+    document.querySelector(`[data-nav="${r}"]`).classList.toggle('active', route === r);
+  }
   try {
     if (!route) await viewHome();
     else if (route === 'new') await viewEditor();
@@ -656,6 +1074,8 @@ async function render() {
     else if (route === 'itinerary') await viewItinerary(decodeURIComponent(arg));
     else if (route === 'sailing') await viewSailing(decodeURIComponent(arg));
     else if (route === 'changes') await viewChanges();
+    else if (route === 'shortlist') await viewShortlist();
+    else if (route === 'calendar') await viewCalendar();
     else await viewHome();
   } catch (err) {
     $app.innerHTML = `<div class="empty"><p>⚠ ${esc(err.message)}</p><p><a href="#/">Back to watches</a></p></div>`;

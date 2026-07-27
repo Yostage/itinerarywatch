@@ -77,6 +77,14 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_changes_itinerary ON changes (itinerary_code);
   CREATE INDEX IF NOT EXISTS idx_sailings_itinerary ON sailings (itinerary_code);
 
+  CREATE TABLE IF NOT EXISTS price_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sailing_id TEXT NOT NULL,
+    captured_at TEXT NOT NULL,
+    pricing_json TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_snapshots_sailing ON price_snapshots (sailing_id, captured_at);
+
   CREATE TABLE IF NOT EXISTS poll_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     started_at TEXT NOT NULL,

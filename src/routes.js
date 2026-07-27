@@ -10,7 +10,7 @@ const parseJson = (s, fallback = null) => {
   try { return s == null ? fallback : JSON.parse(s); } catch { return fallback; }
 };
 
-function watchSummary(w) {
+function watchSummary(w, since = null) {
   const provider = lines.get(w.line);
   const params = parseJson(w.params_json, {});
   const itineraryCount = db
@@ -19,9 +19,41 @@ function watchSummary(w) {
     .prepare(
       `SELECT COUNT(*) AS n FROM changes c
        JOIN watch_itineraries wi ON wi.itinerary_code = c.itinerary_code AND wi.watch_id = ?
-       WHERE c.detected_at > datetime('now', '-7 days') AND c.emailed_at IS NULL`
-    ).get(w.id).n;
+       WHERE c.detected_at > COALESCE(?, datetime('now', '-7 days')) AND c.emailed_at IS NULL`
+    ).get(w.id, since).n;
+
+  // Headline stats: cheapest bookable fare, next departure, best drop this week.
+  const sailingRows = db.prepare(
+    `SELECT s.sail_start, s.pricing_json FROM sailings s
+     JOIN watch_itineraries wi ON wi.itinerary_code = s.itinerary_code AND wi.watch_id = ?
+     WHERE s.removed_at IS NULL`
+  ).all(w.id);
+  const today = new Date().toISOString().slice(0, 10);
+  let fromPrice = null;
+  let nextSail = null;
+  for (const row of sailingRows) {
+    for (const p of Object.values(parseJson(row.pricing_json, {}))) {
+      if (p.status === 'AVAILABLE' && p.combinedPrice != null) {
+        fromPrice = fromPrice == null ? p.combinedPrice : Math.min(fromPrice, p.combinedPrice);
+      }
+    }
+    const start = String(row.sail_start ?? '').slice(0, 10);
+    if (start >= today && (nextSail == null || start < nextSail)) nextSail = start;
+  }
+  let bestDrop = null;
+  for (const c of db.prepare(
+    `SELECT c.old_json, c.new_json FROM changes c
+     JOIN watch_itineraries wi ON wi.itinerary_code = c.itinerary_code AND wi.watch_id = ?
+     WHERE c.change_type = 'PRICE_CHANGED' AND c.detected_at > datetime('now', '-7 days')`
+  ).all(w.id)) {
+    const oldP = parseJson(c.old_json)?.combinedPrice;
+    const newP = parseJson(c.new_json)?.combinedPrice;
+    if (oldP != null && newP != null && newP < oldP) {
+      bestDrop = Math.max(bestDrop ?? 0, oldP - newP);
+    }
+  }
   return {
+    stats: { fromPrice, nextSail, bestDrop },
     id: w.id,
     name: w.name,
     line: w.line,
@@ -61,8 +93,9 @@ function extractWatchSpec(body) {
 // ---- watches ----
 
 api.get('/watches', (req, res) => {
+  const since = typeof req.query.since === 'string' && req.query.since ? req.query.since : null;
   const rows = db.prepare(`SELECT * FROM watches ORDER BY id`).all();
-  res.json(rows.map(watchSummary));
+  res.json(rows.map((w) => watchSummary(w, since)));
 });
 
 api.post('/watches', (req, res) => {
@@ -226,6 +259,9 @@ api.get('/sailings/:id', (req, res) => {
   const changes = db.prepare(
     `SELECT * FROM changes WHERE sailing_id = ? ORDER BY detected_at DESC, id DESC LIMIT 200`
   ).all(s.sailing_id);
+  const snapshots = db.prepare(
+    `SELECT captured_at, pricing_json FROM price_snapshots WHERE sailing_id = ? ORDER BY captured_at LIMIT 1000`
+  ).all(s.sailing_id);
   res.json({
     sailingId: s.sailing_id,
     itineraryCode: s.itinerary_code,
@@ -240,6 +276,7 @@ api.get('/sailings/:id', (req, res) => {
     removedAt: s.removed_at,
     pricing: parseJson(s.pricing_json, {}),
     daysFetchedAt: s.events_fetched_at,
+    snapshots: snapshots.map((r) => ({ at: r.captured_at, pricing: parseJson(r.pricing_json, {}) })),
     days,
     changes: changes.map((c) => ({
       id: c.id,

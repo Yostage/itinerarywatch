@@ -68,6 +68,8 @@ function processItinerary(it, lineCode, seeded, counters) {
   const seen = new Set();
   for (const s of it.sailings) {
     seen.add(s.sailingId);
+    db.prepare(`INSERT INTO price_snapshots (sailing_id, captured_at, pricing_json) VALUES (?, ?, ?)`)
+      .run(s.sailingId, ts, JSON.stringify(s.pricing));
     const prev = db.prepare(`SELECT * FROM sailings WHERE sailing_id = ?`).get(s.sailingId);
     if (!prev) {
       db.prepare(
