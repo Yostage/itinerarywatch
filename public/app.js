@@ -76,10 +76,20 @@ const shortlist = {
 window.togglePin = (id, ev) => {
   ev?.stopPropagation();
   shortlist.toggle(id);
-  render();
+  // A full re-render would collapse expanded sailings tables — update the
+  // star(s) in place instead. The shortlist view is the exception: an
+  // un-pinned sailing must drop its column.
+  if (location.hash.startsWith('#/shortlist')) { render(); return; }
+  const on = shortlist.has(id);
+  document.querySelectorAll(`[data-star="${CSS.escape(id)}"]`).forEach((btn) => {
+    btn.classList.toggle('on', on);
+    btn.textContent = on ? '★' : '☆';
+    btn.title = on ? 'Remove from shortlist' : 'Add to shortlist';
+  });
 };
 const starBtn = (id) =>
-  `<button class="star ${shortlist.has(id) ? 'on' : ''}" title="${shortlist.has(id) ? 'Remove from shortlist' : 'Add to shortlist'}"
+  `<button class="star ${shortlist.has(id) ? 'on' : ''}" data-star="${esc(id)}"
+     title="${shortlist.has(id) ? 'Remove from shortlist' : 'Add to shortlist'}"
      onclick="togglePin('${esc(id)}', event)">${shortlist.has(id) ? '★' : '☆'}</button>`;
 
 const getLastVisit = () => localStorage.getItem('iw-lastVisit');
