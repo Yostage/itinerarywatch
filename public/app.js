@@ -449,7 +449,7 @@ function sailingsTable(it) {
   </table></div>`;
 }
 
-function itineraryCard(it, { expandable = true } = {}) {
+function itineraryCard(it, { expandable = true, noSailings = false } = {}) {
   const img = it.image
     ? `<img src="${esc(it.image)}" alt="" loading="lazy">`
     : '<div class="noimg"></div>';
@@ -598,8 +598,9 @@ function initItineraryMap(route, firstSailingId) {
   // Curved legs: each leg is a quadratic arc bowed away from the centroid of
   // the route's other ports. Ports trace the coastline, so "away from the
   // other ports" reliably means "toward open water" on coastal itineraries.
-  const curvePts = [];
-  for (let i = 0; i < stops.length - 1; i++) {
+  // Drawn immediately; replaced by a water-following route once SeaRouter
+  // finishes pathfinding over the coastline mask (arcs remain the fallback).
+  const legArc = (i) => {
     const a = stops[i].coord, b = stops[i + 1].coord;
     const scale = Math.cos(((a[0] + b[0]) / 2) * Math.PI / 180);
     const ax = a[1] * scale, ay = a[0], bx = b[1] * scale, by = b[0];
@@ -615,16 +616,27 @@ function initItineraryMap(route, firstSailingId) {
     const k = 0.18;
     const qx = (ax + bx) / 2 + px * len * k;
     const qy = (ay + by) / 2 + py * len * k;
-    for (let t = (i === 0 ? 0 : 1); t <= 20; t++) {
+    const pts = [];
+    for (let t = 0; t <= 20; t++) {
       const u = t / 20;
       const x = (1 - u) ** 2 * ax + 2 * (1 - u) * u * qx + u * u * bx;
       const y = (1 - u) ** 2 * ay + 2 * (1 - u) * u * qy + u * u * by;
-      curvePts.push([y, x / scale]);
+      pts.push([y, x / scale]);
     }
-  }
-  L.polyline(curvePts, {
+    return pts;
+  };
+  const joinLegs = (legs) => legs.flatMap((pts, i) => (i ? pts.slice(1) : pts));
+  const arcPts = joinLegs(stops.slice(0, -1).map((_, i) => legArc(i)));
+  const line = L.polyline(arcPts, {
     color: '#0e7c86', weight: 2.5, dashArray: '6 6', opacity: 0.85,
   }).addTo(map);
+  (async () => {
+    if (!window.SeaRouter) return;
+    const legs = await Promise.all(stops.slice(0, -1).map((s, i) =>
+      window.SeaRouter.route(s.coord, stops[i + 1].coord).catch(() => null)));
+    if (!legs.some(Boolean)) return;
+    line.setLatLngs(joinLegs(legs.map((leg, i) => leg || legArc(i))));
+  })();
   // Round trips start and end at the same pier — merge co-located stops into
   // one dot labeled with both sequence numbers.
   const byCoord = new Map();
